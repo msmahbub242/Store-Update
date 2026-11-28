@@ -1912,7 +1912,7 @@ export default function App() {
                                 )}
                               </div>
 
-                              <div className="grid grid-cols-3 gap-1.5 text-xs">
+                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-xs">
                                 {(() => {
                                   const slotKey = `${lineName}__${slotIndex}`;
                                   const isCardExpanded = expandedReadiness?.slotKey === slotKey;
@@ -1933,7 +1933,7 @@ export default function App() {
                                         type="button"
                                         onClick={() => toggleField('fabric')}
                                         title="Click to read full Fabric details"
-                                        className={`p-1.5 rounded-md border text-center cursor-pointer transition min-w-0 ${
+                                        className={`flex items-center justify-between gap-2 px-3 py-2 sm:block sm:p-1.5 rounded-md border text-left sm:text-center cursor-pointer transition min-w-0 ${
                                           readiness.fabricOk
                                             ? 'border-emerald-400 bg-emerald-50 hover:bg-emerald-100/80 text-emerald-950'
                                             : 'border-rose-300 bg-rose-50 hover:bg-rose-100/80 text-rose-950'
@@ -1943,22 +1943,22 @@ export default function App() {
                                             : ''
                                         }`}
                                       >
-                                        <span className="text-[10px] uppercase font-bold text-slate-600 flex items-center justify-center gap-0.5">
+                                        <span className="text-[11px] sm:text-[10px] uppercase font-bold text-slate-600 flex items-center sm:justify-center gap-1 shrink-0">
                                           <span>Fabric</span>
                                           {isCardExpanded && expandedReadiness?.field === 'fabric' ? (
-                                            <ChevronUp size={10} />
+                                            <ChevronUp size={11} />
                                           ) : (
-                                            <ChevronDown size={10} className="opacity-60" />
+                                            <ChevronDown size={11} className="opacity-60" />
                                           )}
                                         </span>
-                                        <span className="font-extrabold truncate block">{fabricText}</span>
+                                        <span className="font-extrabold truncate block text-right sm:text-center min-w-0">{fabricText}</span>
                                       </button>
 
                                       <button
                                         type="button"
                                         onClick={() => toggleField('sewing')}
                                         title="Click to read full Sewing Accessories details"
-                                        className={`p-1.5 rounded-md border text-center cursor-pointer transition min-w-0 ${
+                                        className={`flex items-center justify-between gap-2 px-3 py-2 sm:block sm:p-1.5 rounded-md border text-left sm:text-center cursor-pointer transition min-w-0 ${
                                           readiness.sewingOk
                                             ? 'border-emerald-400 bg-emerald-50 hover:bg-emerald-100/80 text-emerald-950'
                                             : 'border-rose-300 bg-rose-50 hover:bg-rose-100/80 text-rose-950'
@@ -1968,22 +1968,23 @@ export default function App() {
                                             : ''
                                         }`}
                                       >
-                                        <span className="text-[10px] uppercase font-bold text-slate-600 flex items-center justify-center gap-0.5">
-                                          <span>Sew Acc</span>
+                                        <span className="text-[11px] sm:text-[10px] uppercase font-bold text-slate-600 flex items-center sm:justify-center gap-1 shrink-0">
+                                          <span className="sm:hidden">Sewing Acc</span>
+                                          <span className="hidden sm:inline">Sew Acc</span>
                                           {isCardExpanded && expandedReadiness?.field === 'sewing' ? (
-                                            <ChevronUp size={10} />
+                                            <ChevronUp size={11} />
                                           ) : (
-                                            <ChevronDown size={10} className="opacity-60" />
+                                            <ChevronDown size={11} className="opacity-60" />
                                           )}
                                         </span>
-                                        <span className="font-extrabold truncate block">{sewingText}</span>
+                                        <span className="font-extrabold truncate block text-right sm:text-center min-w-0">{sewingText}</span>
                                       </button>
 
                                       <button
                                         type="button"
                                         onClick={() => toggleField('finishing')}
                                         title="Click to read full Finishing Accessories details"
-                                        className={`p-1.5 rounded-md border text-center cursor-pointer transition min-w-0 ${
+                                        className={`flex items-center justify-between gap-2 px-3 py-2 sm:block sm:p-1.5 rounded-md border text-left sm:text-center cursor-pointer transition min-w-0 ${
                                           readiness.finishingOk
                                             ? 'border-emerald-400 bg-emerald-50 hover:bg-emerald-100/80 text-emerald-950'
                                             : 'border-rose-300 bg-rose-50 hover:bg-rose-100/80 text-rose-950'
@@ -1993,19 +1994,20 @@ export default function App() {
                                             : ''
                                         }`}
                                       >
-                                        <span className="text-[10px] uppercase font-bold text-slate-600 flex items-center justify-center gap-0.5">
-                                          <span>Fin Acc</span>
+                                        <span className="text-[11px] sm:text-[10px] uppercase font-bold text-slate-600 flex items-center sm:justify-center gap-1 shrink-0">
+                                          <span className="sm:hidden">Finishing Acc</span>
+                                          <span className="hidden sm:inline">Fin Acc</span>
                                           {isCardExpanded && expandedReadiness?.field === 'finishing' ? (
-                                            <ChevronUp size={10} />
+                                            <ChevronUp size={11} />
                                           ) : (
-                                            <ChevronDown size={10} className="opacity-60" />
+                                            <ChevronDown size={11} className="opacity-60" />
                                           )}
                                         </span>
-                                        <span className="font-extrabold truncate block">{finishingText}</span>
+                                        <span className="font-extrabold truncate block text-right sm:text-center min-w-0">{finishingText}</span>
                                       </button>
 
                                       {isCardExpanded && (
-                                        <div className="col-span-3 mt-1 rounded-lg border border-slate-300 bg-slate-50 p-2.5 space-y-2 text-left">
+                                        <div className="col-span-1 sm:col-span-3 mt-1 rounded-lg border border-slate-300 bg-slate-50 p-2.5 space-y-2 text-left">
                                           <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200">
                                             <span className="text-[11px] font-extrabold uppercase tracking-wide text-slate-700">
                                               Full Accessories &amp; Fabric Details
@@ -2416,18 +2418,18 @@ export default function App() {
                               </div>
 
                               {(fabricVal !== undefined || sewAccVal !== undefined || finAccVal !== undefined) && (
-                                <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-slate-200">
-                                  <div className="p-1.5 rounded-lg bg-slate-50 border border-slate-200 min-w-0">
-                                    <span className="text-[10px] font-bold uppercase text-slate-500 block mb-0.5">Fabric</span>
-                                    <div className="text-[11px] font-bold break-words">{getStatusPill(fabricVal)}</div>
+                                <div className="grid grid-cols-1 gap-1.5 pt-2 border-t border-slate-200">
+                                  <div className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-200 min-w-0">
+                                    <span className="text-[11px] font-bold uppercase text-slate-600 shrink-0">Fabric</span>
+                                    <div className="text-[11px] font-bold text-right break-words min-w-0">{getStatusPill(fabricVal)}</div>
                                   </div>
-                                  <div className="p-1.5 rounded-lg bg-slate-50 border border-slate-200 min-w-0">
-                                    <span className="text-[10px] font-bold uppercase text-slate-500 block mb-0.5">Sew Acc</span>
-                                    <div className="text-[11px] font-bold break-words">{getStatusPill(sewAccVal)}</div>
+                                  <div className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-200 min-w-0">
+                                    <span className="text-[11px] font-bold uppercase text-slate-600 shrink-0">Sewing Acc</span>
+                                    <div className="text-[11px] font-bold text-right break-words min-w-0">{getStatusPill(sewAccVal)}</div>
                                   </div>
-                                  <div className="p-1.5 rounded-lg bg-slate-50 border border-slate-200 min-w-0">
-                                    <span className="text-[10px] font-bold uppercase text-slate-500 block mb-0.5">Fin Acc</span>
-                                    <div className="text-[11px] font-bold break-words">{getStatusPill(finAccVal)}</div>
+                                  <div className="flex items-center justify-between gap-3 px-2.5 py-2 rounded-lg bg-slate-50 border border-slate-200 min-w-0">
+                                    <span className="text-[11px] font-bold uppercase text-slate-600 shrink-0">Finishing Acc</span>
+                                    <div className="text-[11px] font-bold text-right break-words min-w-0">{getStatusPill(finAccVal)}</div>
                                   </div>
                                 </div>
                               )}
