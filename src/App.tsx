@@ -1206,39 +1206,55 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-100 text-slate-900">
-      <div className="max-w-[1600px] mx-auto px-4 sm:px-6 lg:px-8 py-5 md:py-7 space-y-6">
+      <div className="max-w-[1600px] mx-auto px-3 sm:px-6 lg:px-8 pt-[max(0.75rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] sm:py-5 md:py-7 space-y-3.5 sm:space-y-6">
         {/* Top Brand & Live Sync Bar */}
-        <header className="bg-white rounded-xl border border-slate-300 px-5 py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <div className="h-10 w-10 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
-              <Warehouse size={20} />
+        <header className="bg-white rounded-xl border border-slate-300 p-3.5 sm:px-5 sm:py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4">
+          <div className="flex items-center justify-between gap-3 min-w-0">
+            <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
+              <div className="h-9 w-9 sm:h-10 sm:w-10 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
+                <Warehouse size={18} className="sm:hidden" />
+                <Warehouse size={20} className="hidden sm:block" />
+              </div>
+              <div className="min-w-0">
+                <h1 className="text-lg sm:text-xl md:text-2xl font-extrabold tracking-tight text-slate-900 truncate">
+                  Felix Store App
+                </h1>
+                <p className="text-[11px] sm:text-xs font-semibold text-slate-500 truncate">
+                  Materials · 15 Sewing Lines · Fabric Store
+                </p>
+              </div>
             </div>
-            <div className="min-w-0">
-              <h1 className="text-xl md:text-2xl font-extrabold tracking-tight text-slate-900 truncate">
-                Felix Store App
-              </h1>
-              <p className="text-xs font-semibold text-slate-500">
-                Materials Status · 15 Sewing Line Queue · Fabric Store Control
-              </p>
+
+            <div className="flex items-center gap-1.5 sm:hidden shrink-0">
+              <PWAInstallButton />
+              <button
+                onClick={() => syncAllData(false)}
+                disabled={isRefreshing}
+                className="min-h-[36px] flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs transition cursor-pointer disabled:opacity-50"
+                title="Update all buyer orders from Google Sheets immediately"
+              >
+                <RefreshCw size={13} className={isRefreshing ? 'animate-spin' : ''} />
+                <span>{isRefreshing ? 'Sync' : 'Refresh'}</span>
+              </button>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 text-xs">
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 sm:gap-2.5 text-[11px] sm:text-xs">
             <button
               onClick={() => setIsAutoRefreshEnabled(!isAutoRefreshEnabled)}
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-bold cursor-pointer transition ${
+              className={`min-h-[34px] flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border font-bold cursor-pointer transition whitespace-nowrap ${
                 isAutoRefreshEnabled
                   ? 'bg-emerald-50 text-emerald-900 border-emerald-300'
                   : 'bg-slate-100 text-slate-700 border-slate-300'
               }`}
               title="Toggle 25-second background sheet synchronization"
             >
-              <Radio size={14} className={isAutoRefreshEnabled ? 'text-emerald-700' : 'text-slate-500'} />
-              <span>Auto-Sync: {isAutoRefreshEnabled ? 'ON (25s)' : 'PAUSED'}</span>
+              <Radio size={13} className={isAutoRefreshEnabled ? 'text-emerald-700 shrink-0' : 'text-slate-500 shrink-0'} />
+              <span className="truncate">Auto-Sync: {isAutoRefreshEnabled ? 'ON' : 'PAUSED'}</span>
             </button>
 
             <div
-              className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border font-bold ${
+              className={`min-h-[34px] flex items-center justify-center sm:justify-start gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border font-bold whitespace-nowrap ${
                 isDbSaving
                   ? 'bg-amber-50 text-amber-900 border-amber-300'
                   : dbError
@@ -1249,27 +1265,29 @@ export default function App() {
               }`}
               title="Real-time Cloud Database synchronization"
             >
-              <Database size={14} className={isDbSaving ? 'animate-spin' : ''} />
-              <span>
-                Cloud DB: {isDbSaving ? 'Saving...' : dbError ? 'Retry Sync' : isDbConnected ? 'Synced' : 'Connecting...'}
+              <Database size={13} className={isDbSaving ? 'animate-spin shrink-0' : 'shrink-0'} />
+              <span className="truncate">
+                DB: {isDbSaving ? 'Saving...' : dbError ? 'Retry' : isDbConnected ? 'Synced' : 'Connecting'}
               </span>
             </div>
 
-            <div className="px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-700 font-semibold font-mono">
+            <div className="col-span-2 sm:col-span-1 px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-700 font-semibold font-mono text-center sm:text-left whitespace-nowrap">
               {isRefreshing ? 'Syncing Sheet...' : `Sync: ${lastUpdated ? lastUpdated.toLocaleTimeString() : 'Connecting...'}`}
             </div>
 
             <button
               onClick={() => syncAllData(false)}
               disabled={isRefreshing}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold transition cursor-pointer disabled:opacity-50"
+              className="hidden sm:flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold transition cursor-pointer disabled:opacity-50"
               title="Update all buyer orders from Google Sheets immediately"
             >
               <RefreshCw size={14} className={isRefreshing ? 'animate-spin' : ''} />
               <span>{isRefreshing ? 'Syncing...' : 'Refresh Now'}</span>
             </button>
 
-            <PWAInstallButton />
+            <div className="hidden sm:block">
+              <PWAInstallButton />
+            </div>
           </div>
         </header>
 
@@ -1291,112 +1309,120 @@ export default function App() {
 
         {/* Summary KPI Cards (Hidden inside Fabric Receiving & Supply and BR FABRIC UPDATE which have their own Store KPIs) */}
         {((activeTabName !== '__FABRIC_STORE__' && !isBrFabricUpdateTab(activeTabName)) || isUniversalSearchActive) && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
             {activeTabName === '__LINE_WISE__' && !isUniversalSearchActive ? (
               <>
-                <div className="bg-white p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Sewing Lines</p>
-                    <p className="text-2xl md:text-3xl font-extrabold text-slate-900 font-mono tabular-nums mt-1">15 Lines</p>
-                    <p className="text-xs font-semibold text-slate-600 mt-1">Up to 5 POs per line</p>
+                <div className="bg-white p-3 sm:p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-2 sm:gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider truncate">Sewing Lines</p>
+                    <p className="text-lg sm:text-2xl md:text-3xl font-extrabold text-slate-900 font-mono tabular-nums mt-0.5 sm:mt-1">15 Lines</p>
+                    <p className="text-[11px] sm:text-xs font-semibold text-slate-600 mt-0.5 sm:mt-1 truncate">Up to 5 POs/line</p>
                   </div>
-                  <div className="h-12 w-12 rounded-xl bg-amber-50 text-amber-700 border border-amber-300 flex items-center justify-center shrink-0">
-                    <Factory size={22} />
+                  <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-xl bg-amber-50 text-amber-700 border border-amber-300 flex items-center justify-center shrink-0">
+                    <Factory size={18} className="sm:hidden" />
+                    <Factory size={22} className="hidden sm:block" />
                   </div>
                 </div>
 
-                <div className="bg-white p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Line Allocated POs</p>
-                    <p className="text-2xl md:text-3xl font-extrabold text-blue-900 font-mono tabular-nums mt-1">
+                <div className="bg-white p-3 sm:p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-2 sm:gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider truncate">Allocated POs</p>
+                    <p className="text-lg sm:text-2xl md:text-3xl font-extrabold text-blue-900 font-mono tabular-nums mt-0.5 sm:mt-1">
                       {lineMetrics.totalAllocatedPos}{' '}
-                      <span className="text-sm font-semibold text-slate-400">/ 75</span>
+                      <span className="text-xs sm:text-sm font-semibold text-slate-400">/ 75</span>
                     </p>
-                    <p className="text-xs font-bold text-emerald-700 mt-1">{lineMetrics.linesWithFullQueue} Lines full (5/5)</p>
+                    <p className="text-[11px] sm:text-xs font-bold text-emerald-700 mt-0.5 sm:mt-1 truncate">{lineMetrics.linesWithFullQueue} full (5/5)</p>
                   </div>
-                  <div className="h-12 w-12 rounded-xl bg-blue-50 text-blue-700 border border-blue-300 flex items-center justify-center shrink-0">
-                    <ClipboardList size={22} />
+                  <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-xl bg-blue-50 text-blue-700 border border-blue-300 flex items-center justify-center shrink-0">
+                    <ClipboardList size={18} className="sm:hidden" />
+                    <ClipboardList size={22} className="hidden sm:block" />
                   </div>
                 </div>
 
-                <div className="bg-emerald-50/70 p-5 rounded-xl border border-emerald-400 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-bold text-emerald-900 uppercase tracking-wider">Ready for Sewing</p>
-                    <p className="text-2xl md:text-3xl font-extrabold text-emerald-900 font-mono tabular-nums mt-1">
+                <div className="bg-emerald-50/70 p-3 sm:p-5 rounded-xl border border-emerald-400 flex items-center justify-between gap-2 sm:gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[10px] sm:text-xs font-bold text-emerald-900 uppercase tracking-wider truncate">Ready Sewing</p>
+                    <p className="text-lg sm:text-2xl md:text-3xl font-extrabold text-emerald-900 font-mono tabular-nums mt-0.5 sm:mt-1">
                       {lineMetrics.totalReadyPos}{' '}
-                      <span className="text-sm font-bold text-emerald-700">({lineMetrics.readyPercentage}%)</span>
+                      <span className="text-xs sm:text-sm font-bold text-emerald-700">({lineMetrics.readyPercentage}%)</span>
                     </p>
-                    <p className="text-xs font-semibold text-emerald-800 mt-1">Fabric & Sewing Acc. OK</p>
+                    <p className="text-[11px] sm:text-xs font-semibold text-emerald-800 mt-0.5 sm:mt-1 truncate">Fab &amp; Acc OK</p>
                   </div>
-                  <div className="h-12 w-12 rounded-xl bg-emerald-600 text-white border border-emerald-700 flex items-center justify-center shrink-0">
-                    <PackageCheck size={22} />
+                  <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-xl bg-emerald-600 text-white border border-emerald-700 flex items-center justify-center shrink-0">
+                    <PackageCheck size={18} className="sm:hidden" />
+                    <PackageCheck size={22} className="hidden sm:block" />
                   </div>
                 </div>
 
-                <div className="bg-white p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Orders in Store</p>
-                    <p className="text-2xl md:text-3xl font-extrabold text-slate-900 font-mono tabular-nums mt-1">
+                <div className="bg-white p-3 sm:p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-2 sm:gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider truncate">Orders Synced</p>
+                    <p className="text-lg sm:text-2xl md:text-3xl font-extrabold text-slate-900 font-mono tabular-nums mt-0.5 sm:mt-1">
                       {allMasterOrders.length}
                     </p>
-                    <p className="text-xs font-semibold text-slate-600 mt-1">Synced across all buyers</p>
+                    <p className="text-[11px] sm:text-xs font-semibold text-slate-600 mt-0.5 sm:mt-1 truncate">All buyer sheets</p>
                   </div>
-                  <div className="h-12 w-12 rounded-xl bg-slate-100 text-slate-800 border border-slate-300 flex items-center justify-center shrink-0">
-                    <Boxes size={22} />
+                  <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-xl bg-slate-100 text-slate-800 border border-slate-300 flex items-center justify-center shrink-0">
+                    <Boxes size={18} className="sm:hidden" />
+                    <Boxes size={22} className="hidden sm:block" />
                   </div>
                 </div>
               </>
             ) : (
               <>
-                <div className="bg-white p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-                      {isUniversalSearchActive ? 'Matched Orders (All Tabs)' : 'Total Orders'}
+                <div className="bg-white p-3 sm:p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-2 sm:gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider truncate">
+                      {isUniversalSearchActive ? 'Matched Orders' : 'Total Orders'}
                     </p>
-                    <p className="text-2xl md:text-3xl font-extrabold text-slate-900 font-mono tabular-nums mt-1">
+                    <p className="text-lg sm:text-2xl md:text-3xl font-extrabold text-slate-900 font-mono tabular-nums mt-0.5 sm:mt-1">
                       {filteredData.length}
                     </p>
                   </div>
-                  <div className="h-12 w-12 rounded-xl bg-blue-50 text-blue-700 border border-blue-300 flex items-center justify-center shrink-0">
-                    <Boxes size={22} />
+                  <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-xl bg-blue-50 text-blue-700 border border-blue-300 flex items-center justify-center shrink-0">
+                    <Boxes size={18} className="sm:hidden" />
+                    <Boxes size={22} className="hidden sm:block" />
                   </div>
                 </div>
 
-                <div className="bg-white p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">
+                <div className="bg-white p-3 sm:p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-2 sm:gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider truncate">
                       {isUniversalSearchActive ? 'Matched DZN' : 'Total DZN'}
                     </p>
-                    <p className="text-2xl md:text-3xl font-extrabold text-indigo-900 font-mono tabular-nums mt-1">
+                    <p className="text-lg sm:text-2xl md:text-3xl font-extrabold text-indigo-900 font-mono tabular-nums mt-0.5 sm:mt-1 truncate">
                       {totalDzn.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })}
                     </p>
                   </div>
-                  <div className="h-12 w-12 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-300 flex items-center justify-center shrink-0">
-                    <ClipboardList size={22} />
+                  <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-300 flex items-center justify-center shrink-0">
+                    <ClipboardList size={18} className="sm:hidden" />
+                    <ClipboardList size={22} className="hidden sm:block" />
                   </div>
                 </div>
 
-                <div className="bg-white p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Visible Columns</p>
-                    <p className="text-2xl md:text-3xl font-extrabold text-slate-900 font-mono tabular-nums mt-1">
-                      {visibleColumns.length} <span className="text-sm font-semibold text-slate-400">/ {allColumns.length}</span>
+                <div className="bg-white p-3 sm:p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-2 sm:gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider truncate">Columns</p>
+                    <p className="text-lg sm:text-2xl md:text-3xl font-extrabold text-slate-900 font-mono tabular-nums mt-0.5 sm:mt-1">
+                      {visibleColumns.length} <span className="text-xs sm:text-sm font-semibold text-slate-400">/ {allColumns.length}</span>
                     </p>
                   </div>
-                  <div className="h-12 w-12 rounded-xl bg-amber-50 text-amber-700 border border-amber-300 flex items-center justify-center shrink-0">
-                    <Columns3 size={22} />
+                  <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-xl bg-amber-50 text-amber-700 border border-amber-300 flex items-center justify-center shrink-0">
+                    <Columns3 size={18} className="sm:hidden" />
+                    <Columns3 size={22} className="hidden sm:block" />
                   </div>
                 </div>
 
-                <div className="bg-slate-900 text-white p-5 rounded-xl border border-slate-800 flex items-center justify-between gap-3">
+                <div className="bg-slate-900 text-white p-3 sm:p-5 rounded-xl border border-slate-800 flex items-center justify-between gap-2 sm:gap-3">
                   <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Active View</p>
-                    <p className="text-base font-extrabold text-emerald-400 mt-1.5 truncate">
+                    <p className="text-[10px] sm:text-xs font-bold text-slate-400 uppercase tracking-wider truncate">Active View</p>
+                    <p className="text-sm sm:text-base font-extrabold text-emerald-400 mt-0.5 sm:mt-1.5 truncate">
                       {isUniversalSearchActive ? 'All Buyer Tabs' : activeTabName === '__ALL__' ? 'All Combined' : activeTabName}
                     </p>
                   </div>
-                  <div className="h-12 w-12 rounded-xl bg-slate-800 text-emerald-400 border border-slate-700 flex items-center justify-center shrink-0">
-                    <Tag size={20} />
+                  <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-xl bg-slate-800 text-emerald-400 border border-slate-700 flex items-center justify-center shrink-0">
+                    <Tag size={17} className="sm:hidden" />
+                    <Tag size={20} className="hidden sm:block" />
                   </div>
                 </div>
               </>
@@ -1405,13 +1431,13 @@ export default function App() {
         )}
 
         {/* Search & Action Bar */}
-        <div className="bg-white p-4 rounded-xl border border-slate-300">
-          <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-3">
+        <div className="bg-white p-3 sm:p-4 rounded-xl border border-slate-300">
+          <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-2.5 sm:gap-3">
             <div className="relative flex-1">
-              <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-500" size={18} />
+              <Search className="absolute left-3 sm:left-3.5 top-1/2 -translate-y-1/2 text-slate-500" size={17} />
               <input
-                className="w-full pl-10 pr-10 py-2.5 bg-slate-50 hover:bg-white focus:bg-white border border-slate-300 rounded-lg text-sm font-semibold text-slate-900 focus:ring-2 focus:ring-blue-600 focus:border-blue-600 outline-none transition"
-                placeholder="Search across all buyer tabs & lines by PO, Style, Buyer, Item, Line, Remark..."
+                className="w-full min-h-[42px] pl-9 sm:pl-10 pr-9 sm:pr-10 py-2 sm:py-2.5 bg-slate-50 hover:bg-white focus:bg-white border border-slate-300 rounded-lg text-sm font-semibold text-slate-900 focus:ring-2 focus:ring-blue-600 focus:border-blue-600 outline-none transition"
+                placeholder="Search PO, Style, Buyer, Item, Line..."
                 value={globalFilter}
                 onChange={(e) => {
                   setGlobalFilter(e.target.value);
@@ -1424,7 +1450,7 @@ export default function App() {
                     setGlobalFilter('');
                     setCurrentPage(1);
                   }}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-900 cursor-pointer p-1"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-900 cursor-pointer p-1.5"
                   title="Clear Search"
                 >
                   <X size={16} />
@@ -1543,9 +1569,9 @@ export default function App() {
         </div>
 
         {/* Navigation Tab Switcher */}
-        <nav className="flex items-center gap-2 overflow-x-auto pb-3 border-b border-slate-300 scrollbar-none">
+        <nav className="-mx-3 px-3 sm:mx-0 sm:px-0 flex items-center gap-1.5 sm:gap-2 overflow-x-auto pb-2.5 sm:pb-3 border-b border-slate-300 scrollbar-none">
           <button
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-lg font-bold text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
+            className={`min-h-[40px] flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg font-bold text-xs sm:text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
               !isUniversalSearchActive && activeTabName === '__LINE_WISE__'
                 ? 'bg-amber-600 text-white border-amber-700'
                 : 'bg-white text-slate-800 border-slate-300 hover:border-amber-500 hover:bg-amber-50/60'
@@ -1556,12 +1582,12 @@ export default function App() {
               setCurrentPage(1);
             }}
           >
-            <Factory size={16} />
-            <span>Line Wise Update (15)</span>
+            <Factory size={15} />
+            <span>Line Wise (15)</span>
           </button>
 
           <button
-            className={`flex items-center gap-2 px-4 py-2.5 rounded-lg font-bold text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
+            className={`min-h-[40px] flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg font-bold text-xs sm:text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
               !isUniversalSearchActive && activeTabName === '__FABRIC_STORE__'
                 ? 'bg-emerald-700 text-white border-emerald-800'
                 : 'bg-white text-slate-800 border-slate-300 hover:border-emerald-600 hover:bg-emerald-50/60'
@@ -1572,12 +1598,12 @@ export default function App() {
               setCurrentPage(1);
             }}
           >
-            <Warehouse size={16} />
-            <span>Fabric Receiving & Supply</span>
+            <Warehouse size={15} />
+            <span>Fabric Store</span>
           </button>
 
           <button
-            className={`flex items-center gap-1.5 px-4 py-2.5 rounded-lg font-bold text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
+            className={`min-h-[40px] flex items-center gap-1.5 px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg font-bold text-xs sm:text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
               !isUniversalSearchActive && activeTabName === '__ALL__'
                 ? 'bg-slate-900 text-white border-slate-900'
                 : 'bg-white text-slate-800 border-slate-300 hover:border-slate-500 hover:bg-slate-50'
@@ -1588,14 +1614,14 @@ export default function App() {
               setCurrentPage(1);
             }}
           >
-            <Layers size={15} />
+            <Layers size={14} />
             <span>All Buyers ({allMasterOrders.length})</span>
           </button>
 
           {tabs.map(tab => (
             <button
               key={tab.name}
-              className={`px-4 py-2.5 rounded-lg font-bold text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
+              className={`min-h-[40px] px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg font-bold text-xs sm:text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
                 !isUniversalSearchActive && activeTabName === tab.name
                   ? 'bg-blue-700 text-white border-blue-800'
                   : 'bg-white text-slate-800 border-slate-300 hover:border-blue-500 hover:bg-slate-50'
@@ -1609,7 +1635,7 @@ export default function App() {
             >
               {tab.name}
               {tabsData[tab.name] && (
-                <span className="ml-1.5 text-xs font-mono opacity-80">
+                <span className="ml-1.5 text-[11px] sm:text-xs font-mono opacity-80">
                   ({tabsData[tab.name].length})
                 </span>
               )}
@@ -1639,18 +1665,18 @@ export default function App() {
           />
         ) : activeTabName === '__LINE_WISE__' && !isUniversalSearchActive ? (
           /* LINE WISE UPDATE VIEW */
-          <div className="space-y-5">
+          <div className="space-y-3.5 sm:space-y-5">
             {/* Line Filter Bar (Line 01 to Line 15) */}
-            <div className="bg-white p-4 rounded-xl border border-slate-300 flex items-center justify-between gap-3 flex-wrap">
-              <div className="flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider text-slate-700 shrink-0">
-                <Factory size={16} className="text-amber-600" />
+            <div className="bg-white p-3 sm:p-4 rounded-xl border border-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
+              <div className="flex items-center gap-2 text-[11px] sm:text-xs font-extrabold uppercase tracking-wider text-slate-700 shrink-0">
+                <Factory size={15} className="text-amber-600" />
                 <span>Filter Line:</span>
               </div>
               
-              <div className="flex items-center gap-1.5 flex-wrap flex-1">
+              <div className="flex items-center gap-1.5 flex-nowrap overflow-x-auto scrollbar-none pb-0.5 sm:pb-0 sm:flex-wrap flex-1">
                 <button
                   onClick={() => setSelectedLineFilter('ALL')}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer ${
+                  className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold border transition whitespace-nowrap shrink-0 cursor-pointer ${
                     selectedLineFilter === 'ALL'
                       ? 'bg-slate-900 text-white border-slate-900'
                       : 'bg-slate-50 text-slate-700 border-slate-300 hover:bg-slate-100'
@@ -1664,7 +1690,7 @@ export default function App() {
                     <button
                       key={lineName}
                       onClick={() => setSelectedLineFilter(lineName)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition flex items-center gap-1.5 cursor-pointer ${
+                      className={`min-h-[36px] px-2.5 sm:px-3 py-1.5 rounded-lg text-xs font-bold border transition flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
                         selectedLineFilter === lineName
                           ? 'bg-amber-600 text-white border-amber-700'
                           : 'bg-white text-slate-800 border-slate-300 hover:bg-slate-50'
@@ -1682,7 +1708,7 @@ export default function App() {
 
           {/* Line Wise Card Board View */}
           {lineViewMode === 'cards' ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
               {displayedLineNames.map(lineName => {
                 const allocatedKeys = lineAllocations[lineName] || [];
                 const orders = allocatedKeys.map(k => getOrderFromKey(k)).filter(Boolean);
@@ -2270,127 +2296,272 @@ export default function App() {
             </div>
           )}
 
-          {/* Table Container with FULL CRISP CELL BORDERS */}
+          {/* Table Container with Mobile Cards (<md) + Full Bordered Desktop Table (md+) */}
           <div className="bg-white rounded-xl border border-slate-300 overflow-hidden">
-            <div className="overflow-x-auto">
-              {isLoading && baseData.length === 0 ? (
-                <div className="py-20 text-center text-slate-600">
-                  <div className="inline-block animate-spin rounded-full h-8 w-8 border-4 border-slate-900 border-t-transparent mb-3"></div>
-                  <p className="font-bold text-sm">Loading data from Google Sheets...</p>
-                </div>
-              ) : allColumns.length === 0 && baseData.length === 0 ? (
-                <div className="py-20 text-center text-slate-600">
-                  <div className="inline-block animate-spin rounded-full h-8 w-8 border-4 border-slate-900 border-t-transparent mb-3"></div>
-                  <p className="font-bold text-sm">Syncing orders for {activeTabName === '__ALL__' ? 'All Combined' : activeTabName}...</p>
-                </div>
-              ) : allColumns.length > 0 && visibleColumns.length === 0 ? (
-                <div className="py-16 text-center text-slate-600">
-                  <p className="text-sm font-bold">All columns are hidden by column filter.</p>
-                  <button
-                    onClick={showAllColumns}
-                    className="mt-3 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold cursor-pointer"
-                  >
-                    Restore Columns
-                  </button>
-                </div>
-              ) : (
-                <table className="w-full text-left border-collapse border border-slate-300">
-                  <thead>
-                    <tr className="bg-slate-100 text-slate-900">
-                      {visibleColumns.map((col) => {
-                        const isStatus = isStatusColumn(col);
-                        const isRemark = col.toLowerCase().includes('remark');
-                        const allowWrap = isStatus || isRemark;
+            {isLoading && baseData.length === 0 ? (
+              <div className="py-16 sm:py-20 text-center text-slate-600">
+                <div className="inline-block animate-spin rounded-full h-8 w-8 border-4 border-slate-900 border-t-transparent mb-3"></div>
+                <p className="font-bold text-sm">Loading data from Google Sheets...</p>
+              </div>
+            ) : allColumns.length === 0 && baseData.length === 0 ? (
+              <div className="py-16 sm:py-20 text-center text-slate-600">
+                <div className="inline-block animate-spin rounded-full h-8 w-8 border-4 border-slate-900 border-t-transparent mb-3"></div>
+                <p className="font-bold text-sm">Syncing orders for {activeTabName === '__ALL__' ? 'All Combined' : activeTabName}...</p>
+              </div>
+            ) : allColumns.length > 0 && visibleColumns.length === 0 ? (
+              <div className="py-14 text-center text-slate-600 px-4">
+                <p className="text-sm font-bold">All columns are hidden by column filter.</p>
+                <button
+                  onClick={showAllColumns}
+                  className="mt-3 px-4 py-2 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-xs font-bold cursor-pointer"
+                >
+                  Restore Columns
+                </button>
+              </div>
+            ) : (
+              <>
+                {/* Mobile Card List (<768px) for Organized Phone Reading */}
+                <div className="md:hidden">
+                  {showHeaderFilterRow && (
+                    <div className="p-3 bg-slate-50 border-b border-slate-300 grid grid-cols-2 gap-2">
+                      {visibleColumns.slice(0, 6).map((col) => (
+                        <input
+                          key={`mob-filter-${col}`}
+                          type="text"
+                          placeholder={`Filter ${col}...`}
+                          value={columnFilters[col] || ''}
+                          onChange={(e) => setColumnFilter(col, e.target.value)}
+                          className="w-full text-xs font-medium px-2.5 py-2 bg-white border border-slate-300 rounded-lg focus:ring-2 focus:ring-blue-500 outline-none"
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  {currentRows.length === 0 ? (
+                    <div className="py-12 px-4 text-center text-slate-500 font-semibold text-sm">
+                      {isUniversalSearchActive
+                        ? `No orders matching "${globalFilter}" found across all tabs.`
+                        : 'No matching records found in this sheet.'}
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-200 bg-slate-50/50 p-2.5 space-y-2.5">
+                      {currentRows.map((row, i) => {
+                        const buyerName = row._tabSource || activeTabName;
+                        const fabricVal = row['Fabric Update'];
+                        const sewAccVal = row['Sewing Acc. Update'];
+                        const finAccVal = row['Finishing Acc. Update'];
+                        const remarkCol = visibleColumns.find((c) => c.toLowerCase().includes('remark'));
+                        const remarkVal = remarkCol ? row[remarkCol] : row['REMARKS'] || row['Remark'];
+                        const lineVal = row['Line'] || row['LINE'];
+                        const extraCols = visibleColumns.filter(
+                          (c) =>
+                            ![
+                              'Buyer Tab',
+                              'PO',
+                              'STYLE',
+                              'File No',
+                              'ITEM',
+                              'DZN',
+                              'SHIP DATE',
+                              'Fabric Update',
+                              'Sewing Acc. Update',
+                              'Finishing Acc. Update',
+                              'Line',
+                              'LINE',
+                            ].includes(c) && !c.toLowerCase().includes('remark')
+                        );
+
                         return (
-                          <th
-                            key={col}
-                            className={`px-3.5 py-3 font-extrabold text-xs uppercase tracking-wider border border-slate-300 select-none ${
-                              col === 'Buyer Tab' ? 'bg-blue-100 text-blue-950' : 'bg-slate-100'
-                            } ${allowWrap ? 'min-w-[170px] max-w-[280px]' : 'whitespace-nowrap'}`}
+                          <div
+                            key={i}
+                            className="bg-white rounded-xl border border-slate-300 overflow-hidden shadow-2xs"
                           >
-                            <span>{col}</span>
-                          </th>
+                            <div className="px-3 py-2 bg-slate-900 text-white flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <span className="font-mono font-extrabold text-sm text-amber-300 truncate">
+                                  PO {row['PO'] || '-'}
+                                </span>
+                                {row['File No'] && (
+                                  <span className="text-[11px] font-mono font-bold bg-slate-800 text-slate-200 px-1.5 py-0.5 rounded border border-slate-700">
+                                    F#{row['File No']}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="text-[11px] font-extrabold bg-blue-600 text-white px-2 py-0.5 rounded shrink-0">
+                                {buyerName === '__ALL__' ? 'Order' : buyerName}
+                              </span>
+                            </div>
+
+                            <div className="p-3 space-y-2.5 text-xs">
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="font-extrabold text-slate-900 text-sm truncate">
+                                    {row['STYLE'] || '-'}
+                                  </div>
+                                  <div className="text-slate-600 font-semibold line-clamp-1">
+                                    {row['ITEM'] || '-'}
+                                  </div>
+                                </div>
+                                <div className="text-right shrink-0">
+                                  <div className="font-mono font-extrabold text-indigo-800 text-sm">
+                                    {row['DZN'] || '-'} <span className="text-[10px] font-sans">DZN</span>
+                                  </div>
+                                  <div className="font-mono text-[11px] text-slate-600">
+                                    Ship: {row['SHIP DATE'] || '-'}
+                                  </div>
+                                </div>
+                              </div>
+
+                              {(fabricVal !== undefined || sewAccVal !== undefined || finAccVal !== undefined) && (
+                                <div className="grid grid-cols-3 gap-1.5 pt-2 border-t border-slate-200">
+                                  <div className="p-1.5 rounded-lg bg-slate-50 border border-slate-200 min-w-0">
+                                    <span className="text-[10px] font-bold uppercase text-slate-500 block mb-0.5">Fabric</span>
+                                    <div className="text-[11px] font-bold break-words">{getStatusPill(fabricVal)}</div>
+                                  </div>
+                                  <div className="p-1.5 rounded-lg bg-slate-50 border border-slate-200 min-w-0">
+                                    <span className="text-[10px] font-bold uppercase text-slate-500 block mb-0.5">Sew Acc</span>
+                                    <div className="text-[11px] font-bold break-words">{getStatusPill(sewAccVal)}</div>
+                                  </div>
+                                  <div className="p-1.5 rounded-lg bg-slate-50 border border-slate-200 min-w-0">
+                                    <span className="text-[10px] font-bold uppercase text-slate-500 block mb-0.5">Fin Acc</span>
+                                    <div className="text-[11px] font-bold break-words">{getStatusPill(finAccVal)}</div>
+                                  </div>
+                                </div>
+                              )}
+
+                              {(lineVal || extraCols.length > 0) && (
+                                <div className="flex flex-wrap gap-x-3 gap-y-1 pt-1.5 border-t border-slate-100 text-[11px] text-slate-700">
+                                  {lineVal && (
+                                    <span>
+                                      <strong className="text-slate-500">Line:</strong>{' '}
+                                      <span className="font-bold text-slate-900">{lineVal}</span>
+                                    </span>
+                                  )}
+                                  {extraCols.slice(0, 4).map((c) =>
+                                    row[c] ? (
+                                      <span key={c}>
+                                        <strong className="text-slate-500">{c}:</strong>{' '}
+                                        <span className="font-semibold text-slate-800">{String(row[c])}</span>
+                                      </span>
+                                    ) : null
+                                  )}
+                                </div>
+                              )}
+
+                              {remarkVal && (
+                                <div className="p-2 rounded-lg bg-amber-50/70 border border-amber-200 text-[11px] text-slate-800 whitespace-pre-line break-words">
+                                  <strong className="text-amber-900 uppercase text-[10px] mr-1">Remark:</strong>
+                                  {remarkVal}
+                                </div>
+                              )}
+                            </div>
+                          </div>
                         );
                       })}
-                    </tr>
+                    </div>
+                  )}
+                </div>
 
-                    {showHeaderFilterRow && (
-                      <tr className="bg-slate-50 border-b border-slate-300">
-                        {visibleColumns.map((col) => (
-                          <th key={`filter-${col}`} className="p-2 border border-slate-300 bg-slate-50">
-                            <input
-                              type="text"
-                              placeholder={`Filter ${col}...`}
-                              value={columnFilters[col] || ''}
-                              onChange={(e) => setColumnFilter(col, e.target.value)}
-                              className="w-full text-xs font-medium px-2.5 py-1.5 bg-white border border-slate-300 rounded-md focus:ring-2 focus:ring-blue-500 outline-none"
-                            />
-                          </th>
-                        ))}
+                {/* Desktop Table (md+) */}
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-left border-collapse border border-slate-300">
+                    <thead>
+                      <tr className="bg-slate-100 text-slate-900">
+                        {visibleColumns.map((col) => {
+                          const isStatus = isStatusColumn(col);
+                          const isRemark = col.toLowerCase().includes('remark');
+                          const allowWrap = isStatus || isRemark;
+                          return (
+                            <th
+                              key={col}
+                              className={`px-3.5 py-3 font-extrabold text-xs uppercase tracking-wider border border-slate-300 select-none ${
+                                col === 'Buyer Tab' ? 'bg-blue-100 text-blue-950' : 'bg-slate-100'
+                              } ${allowWrap ? 'min-w-[170px] max-w-[280px]' : 'whitespace-nowrap'}`}
+                            >
+                              <span>{col}</span>
+                            </th>
+                          );
+                        })}
                       </tr>
-                    )}
-                  </thead>
 
-                  <tbody>
-                    {currentRows.length === 0 ? (
-                      <tr>
-                        <td colSpan={visibleColumns.length} className="py-12 text-center text-slate-500 font-semibold border border-slate-300">
-                          {isUniversalSearchActive
-                            ? `No orders matching "${globalFilter}" found across all tabs.`
-                            : 'No matching records found in this sheet.'}
-                        </td>
-                      </tr>
-                    ) : (
-                      currentRows.map((row, i) => (
-                        <tr key={i} className={`${i % 2 === 0 ? 'bg-white' : 'bg-slate-50/70'} hover:bg-blue-50/50 transition-colors`}>
-                          {visibleColumns.map((col) => {
-                            if (col === 'Buyer Tab') {
+                      {showHeaderFilterRow && (
+                        <tr className="bg-slate-50 border-b border-slate-300">
+                          {visibleColumns.map((col) => (
+                            <th key={`filter-${col}`} className="p-2 border border-slate-300 bg-slate-50">
+                              <input
+                                type="text"
+                                placeholder={`Filter ${col}...`}
+                                value={columnFilters[col] || ''}
+                                onChange={(e) => setColumnFilter(col, e.target.value)}
+                                className="w-full text-xs font-medium px-2.5 py-1.5 bg-white border border-slate-300 rounded-md focus:ring-2 focus:ring-blue-500 outline-none"
+                              />
+                            </th>
+                          ))}
+                        </tr>
+                      )}
+                    </thead>
+
+                    <tbody>
+                      {currentRows.length === 0 ? (
+                        <tr>
+                          <td colSpan={visibleColumns.length} className="py-12 text-center text-slate-500 font-semibold border border-slate-300">
+                            {isUniversalSearchActive
+                              ? `No orders matching "${globalFilter}" found across all tabs.`
+                              : 'No matching records found in this sheet.'}
+                          </td>
+                        </tr>
+                      ) : (
+                        currentRows.map((row, i) => (
+                          <tr key={i} className={`${i % 2 === 0 ? 'bg-white' : 'bg-slate-50/70'} hover:bg-blue-50/50 transition-colors`}>
+                            {visibleColumns.map((col) => {
+                              if (col === 'Buyer Tab') {
+                                return (
+                                  <td key={col} className="px-3.5 py-3 text-xs font-extrabold text-blue-950 bg-blue-50/50 border border-slate-300 whitespace-nowrap align-top">
+                                    <span className="bg-blue-100 px-2.5 py-1 rounded border border-blue-300 inline-block">
+                                      {row._tabSource || activeTabName}
+                                    </span>
+                                  </td>
+                                );
+                              }
+
+                              const val = row[col];
+                              const isStatus = isStatusColumn(col);
+                              const isRemark = col.toLowerCase().includes('remark');
+                              const isKeyId = col === 'PO' || col === 'File No';
+                              const isDzn = col === 'DZN';
+                              const allowWrap = isStatus || isRemark;
+
                               return (
-                                <td key={col} className="px-3.5 py-3 text-xs font-extrabold text-blue-950 bg-blue-50/50 border border-slate-300 whitespace-nowrap align-top">
-                                  <span className="bg-blue-100 px-2.5 py-1 rounded border border-blue-300 inline-block">
-                                    {row._tabSource || activeTabName}
-                                  </span>
+                                <td
+                                  key={col}
+                                  className={`px-3.5 py-3 text-[13px] border border-slate-300 ${
+                                    isKeyId
+                                      ? 'font-extrabold font-mono text-slate-950'
+                                      : isDzn
+                                        ? 'font-bold font-mono text-indigo-900 text-right'
+                                        : col === 'STYLE'
+                                          ? 'font-bold text-slate-900'
+                                          : 'font-medium text-slate-800'
+                                  } ${allowWrap ? 'whitespace-normal break-words min-w-[170px] max-w-[280px] align-top' : 'whitespace-nowrap align-top'}`}
+                                >
+                                  {isStatus
+                                    ? getStatusPill(val)
+                                    : val !== undefined && val !== null && val !== ''
+                                      ? isRemark
+                                        ? <div className="leading-relaxed text-slate-700 text-xs whitespace-pre-line break-words max-w-[260px]">{val}</div>
+                                        : val
+                                      : '-'}
                                 </td>
                               );
-                            }
-
-                            const val = row[col];
-                            const isStatus = isStatusColumn(col);
-                            const isRemark = col.toLowerCase().includes('remark');
-                            const isKeyId = col === 'PO' || col === 'File No';
-                            const isDzn = col === 'DZN';
-                            const allowWrap = isStatus || isRemark;
-
-                            return (
-                              <td
-                                key={col}
-                                className={`px-3.5 py-3 text-[13px] border border-slate-300 ${
-                                  isKeyId
-                                    ? 'font-extrabold font-mono text-slate-950'
-                                    : isDzn
-                                      ? 'font-bold font-mono text-indigo-900 text-right'
-                                      : col === 'STYLE'
-                                        ? 'font-bold text-slate-900'
-                                        : 'font-medium text-slate-800'
-                                } ${allowWrap ? 'whitespace-normal break-words min-w-[170px] max-w-[280px] align-top' : 'whitespace-nowrap align-top'}`}
-                              >
-                                {isStatus
-                                  ? getStatusPill(val)
-                                  : val !== undefined && val !== null && val !== ''
-                                    ? isRemark
-                                      ? <div className="leading-relaxed text-slate-700 text-xs whitespace-pre-line break-words max-w-[260px]">{val}</div>
-                                      : val
-                                    : '-'}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              )}
-            </div>
+                            })}
+                          </tr>
+                        ))
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+              </>
+            )}
 
             {/* Pagination & Row Counter */}
             <div className="flex flex-col sm:flex-row items-center justify-between p-4 bg-slate-50 border-t border-slate-300 gap-3">
@@ -2812,9 +2983,9 @@ export default function App() {
       )}
 
       {/* Footer Credit */}
-      <footer className="mt-10 pt-5 pb-4 border-t border-slate-300 text-center">
-        <div className="inline-flex flex-col sm:flex-row items-center justify-center gap-1.5 sm:gap-2 px-5 py-2.5 rounded-xl bg-white border border-slate-300 text-xs text-slate-700">
-          <span className="font-semibold text-slate-500">Designed & Maintained by:</span>
+      <footer className="mt-6 sm:mt-10 pt-4 sm:pt-5 pb-3 sm:pb-4 border-t border-slate-300 text-center">
+        <div className="inline-flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 px-4 sm:px-5 py-2.5 rounded-xl bg-white border border-slate-300 text-xs text-slate-700 w-full sm:w-auto">
+          <span className="font-semibold text-slate-500">Designed &amp; Maintained by:</span>
           <span className="font-extrabold text-slate-950 text-sm">Md Mahbubur Rahman</span>
           <span className="hidden sm:inline text-slate-300">·</span>
           <span className="font-semibold text-slate-700">Store Department</span>

@@ -246,14 +246,14 @@ export function RackStockSection({
   return (
     <div className="space-y-5">
       {/* Warehouse Architectural Hero Strip */}
-      <div className="bg-slate-900 text-white rounded-2xl border border-slate-800 p-4 sm:p-6">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 lg:gap-6 items-center">
+      <div className="bg-slate-900 text-white rounded-2xl border border-slate-800 p-3.5 sm:p-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6 items-center">
           <div className="lg:col-span-5 space-y-2">
             <p className="text-xs font-semibold text-slate-400">
               Warehouse Live Overview · {overallTotals.totalRacks} Active Racks
             </p>
             <div className="flex items-baseline gap-2.5 flex-wrap">
-              <span className="text-3xl sm:text-4xl font-extrabold font-mono tabular-nums tracking-tight text-white">
+              <span className="text-2xl sm:text-4xl font-extrabold font-mono tabular-nums tracking-tight text-white">
                 {formatKg(overallTotals.availableStockKg)}
               </span>
               <span className="text-sm font-semibold text-slate-300">kg in stock</span>
@@ -269,22 +269,22 @@ export function RackStockSection({
               ({overallTotals.warehouseFillPct}%)
             </p>
 
-            <div className="grid grid-cols-3 gap-3 pt-3 border-t border-slate-800 text-xs">
+            <div className="grid grid-cols-3 gap-2 sm:gap-3 pt-3 border-t border-slate-800 text-xs">
               <div>
-                <span className="text-slate-400 block">Received</span>
-                <span className="font-mono tabular-nums font-bold text-emerald-400 text-sm">
+                <span className="text-slate-400 block text-[11px] sm:text-xs">Received</span>
+                <span className="font-mono tabular-nums font-bold text-emerald-400 text-xs sm:text-sm">
                   {formatKg(overallTotals.totalReceivedKg)} kg
                 </span>
               </div>
               <div>
-                <span className="text-slate-400 block">Delivered</span>
-                <span className="font-mono tabular-nums font-bold text-sky-400 text-sm">
+                <span className="text-slate-400 block text-[11px] sm:text-xs">Delivered</span>
+                <span className="font-mono tabular-nums font-bold text-sky-400 text-xs sm:text-sm">
                   {formatKg(overallTotals.totalDeliveredKg)} kg
                 </span>
               </div>
               <div>
-                <span className="text-slate-400 block">Lots / POs</span>
-                <span className="font-mono tabular-nums font-bold text-white text-sm">
+                <span className="text-slate-400 block text-[11px] sm:text-xs">Lots / POs</span>
+                <span className="font-mono tabular-nums font-bold text-white text-xs sm:text-sm">
                   {overallTotals.activeLots} / {overallTotals.activePoCount}
                 </span>
               </div>
@@ -292,7 +292,7 @@ export function RackStockSection({
           </div>
 
           {/* Zone-Wise Colored Quick Filter Cards */}
-          <div className="lg:col-span-7 grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-3">
+          <div className="lg:col-span-7 grid grid-cols-2 xl:grid-cols-3 gap-2 sm:gap-3">
             {zoneStats.map((zs, idx) => {
               const palette = getZoneColorPalette(zs.zone, idx);
               const isSelected = rackZoneFilter === zs.zone;
@@ -310,7 +310,7 @@ export function RackStockSection({
                   }`}
                 >
                   <div className={`h-1.5 w-full ${palette.dotBg}`} />
-                  <div className="p-3.5">
+                  <div className="p-2.5 sm:p-3.5">
                     <div className="flex items-center justify-between gap-2 mb-2">
                       <div className="flex items-center gap-2 min-w-0">
                         <span className={`h-2.5 w-2.5 rounded-full shrink-0 ${palette.dotBg}`} />

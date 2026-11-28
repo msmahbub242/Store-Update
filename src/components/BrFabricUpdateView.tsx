@@ -510,49 +510,51 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
   }
 
   return (
-    <div className="space-y-5">
+    <div className="space-y-3.5 sm:space-y-5">
       {/* KPI Summary Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <div className="bg-white p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-3">
-          <div>
-            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">PO Blocks / Colors</p>
-            <p className="text-2xl md:text-3xl font-extrabold text-slate-900 font-mono tabular-nums mt-1">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
+        <div className="bg-white p-3 sm:p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="min-w-0">
+            <p className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider truncate">PO / Colors</p>
+            <p className="text-base sm:text-2xl md:text-3xl font-extrabold text-slate-900 font-mono tabular-nums mt-0.5 sm:mt-1 truncate">
               {totals.blockCount}{' '}
-              <span className="text-sm font-bold text-slate-500">PO</span> · {totals.colorCount}{' '}
-              <span className="text-sm font-bold text-slate-500">Colors</span>
+              <span className="text-xs sm:text-sm font-bold text-slate-500">PO</span> · {totals.colorCount}{' '}
+              <span className="text-xs sm:text-sm font-bold text-slate-500">Clr</span>
             </p>
-            <p className="text-xs font-semibold text-slate-600 mt-1">
-              {totals.detailRowCount} size rows shown
-            </p>
-          </div>
-          <div className="h-12 w-12 rounded-xl bg-blue-50 text-blue-700 border border-blue-300 flex items-center justify-center shrink-0">
-            <Layers size={22} />
-          </div>
-        </div>
-
-        <div className="bg-white p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-3">
-          <div>
-            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Total Req Qty</p>
-            <p className="text-2xl md:text-3xl font-extrabold text-blue-900 font-mono tabular-nums mt-1">
-              {fmtKg(totals.totalReq)} <span className="text-sm font-bold text-slate-500">Kg</span>
-            </p>
-            <p className="text-xs font-semibold text-slate-600 mt-1">
-              Across {totals.colorCount} active color group(s)
+            <p className="text-[11px] sm:text-xs font-semibold text-slate-600 mt-0.5 sm:mt-1 truncate">
+              {totals.detailRowCount} size rows
             </p>
           </div>
-          <div className="h-12 w-12 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-300 flex items-center justify-center shrink-0">
-            <Package size={22} />
+          <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-xl bg-blue-50 text-blue-700 border border-blue-300 flex items-center justify-center shrink-0">
+            <Layers size={18} className="sm:hidden" />
+            <Layers size={22} className="hidden sm:block" />
           </div>
         </div>
 
-        <div className="bg-white p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-3">
-          <div>
-            <p className="text-xs font-bold text-slate-500 uppercase tracking-wider">Store Received</p>
-            <p className="text-2xl md:text-3xl font-extrabold text-emerald-800 font-mono tabular-nums mt-1">
-              {fmtKg(totals.storeRcvd)} <span className="text-sm font-bold text-slate-500">Kg</span>
+        <div className="bg-white p-3 sm:p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="min-w-0">
+            <p className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider truncate">Total Req Qty</p>
+            <p className="text-base sm:text-2xl md:text-3xl font-extrabold text-blue-900 font-mono tabular-nums mt-0.5 sm:mt-1 truncate">
+              {fmtKg(totals.totalReq)} <span className="text-xs sm:text-sm font-bold text-slate-500">Kg</span>
             </p>
-            <p className="text-xs font-semibold text-slate-600 mt-1">
-              Rcvd Balance:{' '}
+            <p className="text-[11px] sm:text-xs font-semibold text-slate-600 mt-0.5 sm:mt-1 truncate">
+              {totals.colorCount} color group(s)
+            </p>
+          </div>
+          <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-300 flex items-center justify-center shrink-0">
+            <Package size={18} className="sm:hidden" />
+            <Package size={22} className="hidden sm:block" />
+          </div>
+        </div>
+
+        <div className="bg-white p-3 sm:p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-2 sm:gap-3">
+          <div className="min-w-0">
+            <p className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider truncate">Store Received</p>
+            <p className="text-base sm:text-2xl md:text-3xl font-extrabold text-emerald-800 font-mono tabular-nums mt-0.5 sm:mt-1 truncate">
+              {fmtKg(totals.storeRcvd)} <span className="text-xs sm:text-sm font-bold text-slate-500">Kg</span>
+            </p>
+            <p className="text-[11px] sm:text-xs font-semibold text-slate-600 mt-0.5 sm:mt-1 truncate">
+              Bal:{' '}
               <span
                 className={`font-mono font-bold ${
                   totals.rcvdBal < 0 ? 'text-rose-700' : 'text-slate-800'
@@ -562,19 +564,20 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
               </span>
             </p>
           </div>
-          <div className="h-12 w-12 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-300 flex items-center justify-center shrink-0">
-            <Package size={22} />
+          <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-xl bg-emerald-50 text-emerald-700 border border-emerald-300 flex items-center justify-center shrink-0">
+            <Package size={18} className="sm:hidden" />
+            <Package size={22} className="hidden sm:block" />
           </div>
         </div>
 
-        <div className="bg-slate-900 text-white p-5 rounded-xl border border-slate-800 flex items-center justify-between gap-3">
+        <div className="bg-slate-900 text-white p-3 sm:p-5 rounded-xl border border-slate-800 flex items-center justify-between gap-2 sm:gap-3">
           <div className="min-w-0">
-            <p className="text-xs font-bold text-slate-400 uppercase tracking-wider">Cutting Supply / In Hand</p>
-            <p className="text-xl md:text-2xl font-extrabold text-emerald-400 font-mono tabular-nums mt-1">
-              {fmtKg(totals.cuttingSupply)} <span className="text-xs text-slate-400">Kg</span> ·{' '}
-              {fmtKg(totals.storeInHand)} <span className="text-xs text-slate-400">Kg</span>
+            <p className="text-[10px] sm:text-xs font-bold text-slate-400 uppercase tracking-wider truncate">Supply / In Hand</p>
+            <p className="text-sm sm:text-xl md:text-2xl font-extrabold text-emerald-400 font-mono tabular-nums mt-0.5 sm:mt-1 truncate">
+              {fmtKg(totals.cuttingSupply)} <span className="text-[10px] sm:text-xs text-slate-400">Kg</span> ·{' '}
+              {fmtKg(totals.storeInHand)} <span className="text-[10px] sm:text-xs text-slate-400">Kg</span>
             </p>
-            <p className="text-xs font-semibold text-slate-300 mt-1">
+            <p className="text-[11px] sm:text-xs font-semibold text-slate-300 mt-0.5 sm:mt-1 truncate">
               Req-Sup Bal: <span className="font-mono font-bold text-amber-300">{fmtKg(totals.reqSupBal)} Kg</span>
             </p>
           </div>
@@ -582,22 +585,22 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
       </div>
 
       {/* Search Box + Multi-Field Filtering System Directly Underneath */}
-      <div className="bg-white p-4 rounded-xl border border-slate-300 space-y-4">
+      <div className="bg-white p-3 sm:p-4 rounded-xl border border-slate-300 space-y-3 sm:space-y-4">
         {/* Top Row: Search Box & View Mode Toggle */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
           <div className="relative flex-1">
-            <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
+            <Search className="absolute left-3 sm:left-3.5 top-1/2 -translate-y-1/2 text-slate-400" size={16} />
             <input
               type="text"
               value={localSearch}
               onChange={(e) => setLocalSearch(e.target.value)}
-              placeholder="Search BR FABRIC UPDATE by File No, PO, Style, Color, Size, Dia, Remarks..."
-              className="w-full pl-10 pr-10 py-2.5 bg-slate-50 focus:bg-white border border-slate-300 rounded-lg text-xs sm:text-sm font-semibold text-slate-900 focus:ring-2 focus:ring-blue-600 focus:border-blue-600 outline-none"
+              placeholder="Search File No, PO, Style, Color, Size, Dia..."
+              className="w-full min-h-[42px] pl-9 sm:pl-10 pr-9 sm:pr-10 py-2 sm:py-2.5 bg-slate-50 focus:bg-white border border-slate-300 rounded-lg text-sm font-semibold text-slate-900 focus:ring-2 focus:ring-blue-600 focus:border-blue-600 outline-none"
             />
             {localSearch && (
               <button
                 onClick={() => setLocalSearch('')}
-                className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-800 cursor-pointer p-1"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-800 cursor-pointer p-1.5"
                 title="Clear search"
               >
                 <X size={15} />
@@ -605,11 +608,11 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap shrink-0">
-            <div className="flex items-center bg-slate-100 p-1 rounded-lg border border-slate-300">
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="w-full sm:w-auto grid grid-cols-2 sm:flex items-center bg-slate-100 p-1 rounded-lg border border-slate-300">
               <button
                 onClick={() => setViewMode('grouped')}
-                className={`px-3 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`min-h-[36px] px-3 py-1.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
                   viewMode === 'grouped' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:text-slate-900'
                 }`}
               >
@@ -618,7 +621,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
               </button>
               <button
                 onClick={() => setViewMode('flat')}
-                className={`px-3 py-1.5 rounded-md text-xs font-bold flex items-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`min-h-[36px] px-3 py-1.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
                   viewMode === 'flat' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:text-slate-900'
                 }`}
               >
@@ -630,23 +633,23 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
         </div>
 
         {/* Filtering System Under Search Box */}
-        <div className="pt-3 border-t border-slate-200 space-y-3">
+        <div className="pt-2.5 sm:pt-3 border-t border-slate-200 space-y-2.5 sm:space-y-3">
           {/* Color Quick-Filter Strip */}
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-wider text-slate-600 mr-1">
+          <div className="flex flex-nowrap overflow-x-auto scrollbar-none pb-0.5 sm:pb-0 sm:flex-wrap items-center gap-1.5 sm:gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-extrabold uppercase tracking-wider text-slate-600 mr-1 whitespace-nowrap shrink-0">
               <Filter size={13} className="text-blue-700" />
-              Color Filter:
+              Color:
             </span>
 
             <button
               onClick={() => setSelectedColor('ALL')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap shrink-0 ${
+              className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap shrink-0 ${
                 selectedColor === 'ALL'
                   ? 'bg-slate-900 text-white border-slate-900'
                   : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
               }`}
             >
-              All Colors ({filterOptions.colors.length})
+              All ({filterOptions.colors.length})
             </button>
 
             {filterOptions.colors.map(({ name, count, theme }) => {
@@ -655,7 +658,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                 <button
                   key={name}
                   onClick={() => setSelectedColor(active ? 'ALL' : name)}
-                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap shrink-0 ${
+                  className={`min-h-[34px] inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap shrink-0 ${
                     active
                       ? `${theme.headerBg} ${theme.headerText} ${theme.outerBorder}`
                       : 'bg-white text-slate-800 border-slate-300 hover:border-slate-500 hover:bg-slate-50'
@@ -820,30 +823,30 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
               className="bg-white rounded-xl border border-slate-300 overflow-hidden"
             >
               {/* PO / File Header Strip */}
-              <div className="bg-slate-900 text-white px-5 py-3.5 flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-sm">
+              <div className="bg-slate-900 text-white px-3.5 sm:px-5 py-3 sm:py-3.5 flex flex-wrap items-center justify-between gap-2 sm:gap-3">
+                <div className="flex flex-wrap items-center gap-x-3 sm:gap-x-5 gap-y-1 text-xs sm:text-sm">
                   <div>
-                    <span className="text-slate-400 font-bold uppercase text-xs mr-1.5">File No:</span>
-                    <span className="font-mono font-extrabold text-amber-300 text-base">{block.fileNo}</span>
+                    <span className="text-slate-400 font-bold uppercase text-[10px] sm:text-xs mr-1">File:</span>
+                    <span className="font-mono font-extrabold text-amber-300 text-sm sm:text-base">{block.fileNo}</span>
                   </div>
                   <span className="text-slate-600" aria-hidden="true">/</span>
                   <div>
-                    <span className="text-slate-400 font-bold uppercase text-xs mr-1.5">PO:</span>
-                    <span className="font-mono font-extrabold text-white text-base">{block.po}</span>
+                    <span className="text-slate-400 font-bold uppercase text-[10px] sm:text-xs mr-1">PO:</span>
+                    <span className="font-mono font-extrabold text-white text-sm sm:text-base">{block.po}</span>
                   </div>
                   <span className="text-slate-600" aria-hidden="true">/</span>
                   <div>
-                    <span className="text-slate-400 font-bold uppercase text-xs mr-1.5">Style:</span>
-                    <span className="font-extrabold text-emerald-300 text-base">{block.style}</span>
+                    <span className="text-slate-400 font-bold uppercase text-[10px] sm:text-xs mr-1">Style:</span>
+                    <span className="font-extrabold text-emerald-300 text-sm sm:text-base">{block.style}</span>
                   </div>
                 </div>
-                <span className="text-xs font-mono font-bold text-slate-300">
-                  {block.colorSections.length} Color Section(s)
+                <span className="text-[11px] sm:text-xs font-mono font-bold text-slate-300">
+                  {block.colorSections.length} Color(s)
                 </span>
               </div>
 
               {/* Separate Color-Highlighted Sub-Sections */}
-              <div className="p-4 space-y-5 bg-slate-100/70">
+              <div className="p-2.5 sm:p-4 space-y-3.5 sm:space-y-5 bg-slate-100/70">
                 {block.colorSections.map((sec, secIdx) => {
                   const theme = colorThemeLookup.get(sec.color) || getColorTheme(sec.color, secIdx);
                   const summary = summarizeColorSection(sec);
@@ -855,7 +858,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                     >
                       {/* Distinct Color Header Strip */}
                       <div
-                        className={`${theme.headerBg} ${theme.headerText} px-4 py-3 flex flex-wrap items-center justify-between gap-3`}
+                        className={`${theme.headerBg} ${theme.headerText} px-3.5 sm:px-4 py-2.5 sm:py-3 flex flex-wrap items-center justify-between gap-2 sm:gap-3`}
                       >
                         <div className="flex items-center gap-3 flex-wrap">
                           <span

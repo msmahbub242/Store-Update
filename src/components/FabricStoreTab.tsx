@@ -1706,29 +1706,28 @@ export default function FabricStoreTab({
   // AUTHENTICATED FABRIC STORE WORKSPACE
   // ============================================================================
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-6">
       {toast && (
         <div
-          className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl border shadow-lg text-xs font-bold flex items-center gap-2 ${
+          className={`fixed bottom-4 left-3 right-3 sm:left-auto sm:bottom-5 sm:right-5 z-50 px-4 py-3 rounded-xl border shadow-lg text-xs font-bold flex items-center gap-2 ${
             toast.type === 'success'
               ? 'bg-emerald-900 text-white border-emerald-700'
               : 'bg-rose-900 text-white border-rose-700'
           }`}
         >
-          {toast.type === 'success' ? <CheckCircle2 size={16} /> : <AlertCircle size={16} />}
+          {toast.type === 'success' ? <CheckCircle2 size={16} className="shrink-0" /> : <AlertCircle size={16} className="shrink-0" />}
           <span>{toast.text}</span>
         </div>
       )}
 
       {/* Top Store Workspace Header & Sub-Navigation */}
-      <div className="bg-white rounded-2xl border border-slate-300 shadow-xs p-4 sm:p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
+      <div className="bg-white rounded-2xl border border-slate-300 shadow-xs p-3.5 sm:p-5 flex flex-col xl:flex-row xl:items-center justify-between gap-3 sm:gap-4">
         <div className="min-w-0">
-          <div className="flex items-center gap-2.5 flex-wrap">
-            <h2 className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight">
-              Fabric Receiving & Supply Management
+          <div className="flex items-center gap-2 flex-wrap">
+            <h2 className="text-base sm:text-xl font-extrabold text-slate-900 tracking-tight">
+              Fabric Receiving &amp; Supply
             </h2>
-            <span className="text-xs text-slate-400">·</span>
-            <span className={`text-xs font-extrabold px-2.5 py-0.5 rounded-md border ${rolePerms?.badgeClass}`}>
+            <span className={`text-[11px] sm:text-xs font-extrabold px-2 sm:px-2.5 py-0.5 rounded-md border ${rolePerms?.badgeClass}`}>
               {rolePerms?.label}
             </span>
             {rolePerms?.hasCustomOverrides && (
@@ -1737,12 +1736,12 @@ export default function FabricStoreTab({
               </span>
             )}
           </div>
-          <p className="text-xs sm:text-[13px] text-slate-600 mt-1">
-            Signed in as <span className="font-extrabold text-slate-900">{currentUser.fullName}</span> (@{currentUser.username}) · {rolePerms?.summary}
+          <p className="text-[11px] sm:text-[13px] text-slate-600 mt-1 truncate">
+            Signed in as <span className="font-extrabold text-slate-900">{currentUser.fullName}</span> (@{currentUser.username})
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5 shrink-0 w-full xl:w-auto">
+        <div className="flex items-center gap-2 shrink-0 w-full xl:w-auto">
           <div className="flex-1 xl:flex-initial flex items-center gap-1 p-1 bg-slate-100 rounded-xl border border-slate-300 overflow-x-auto scrollbar-none">
             {rolePerms?.canViewRacks && (
               <button
