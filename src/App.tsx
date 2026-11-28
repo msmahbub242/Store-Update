@@ -1211,9 +1211,12 @@ export default function App() {
         <header className="bg-white rounded-xl border border-slate-300 p-3.5 sm:px-5 sm:py-4 flex flex-col lg:flex-row lg:items-center justify-between gap-3 sm:gap-4">
           <div className="flex items-center justify-between gap-3 min-w-0">
             <div className="flex items-center gap-2.5 sm:gap-3 min-w-0">
-              <div className="h-9 w-9 sm:h-10 sm:w-10 rounded-lg bg-slate-900 text-white flex items-center justify-center shrink-0">
-                <Warehouse size={18} className="sm:hidden" />
-                <Warehouse size={20} className="hidden sm:block" />
+              <div className="w-[100px] h-[100px] rounded-lg bg-white border border-slate-300 p-1 flex items-center justify-center shrink-0 overflow-hidden">
+                <img
+                  src="/assets/aistudio/4h-LOGO_38143104.jpg"
+                  alt="Four H Group"
+                  className="w-[90px] h-[90px] object-contain"
+                />
               </div>
               <div className="min-w-0">
                 <h1 className="text-lg sm:text-xl md:text-2xl font-extrabold tracking-tight text-slate-900 truncate">
