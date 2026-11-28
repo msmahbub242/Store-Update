@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="100%" stop-color="#1e293b" />
+    </linearGradient>
+    <linearGradient id="emeraldAccent" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#10b981" />
+      <stop offset="100%" stop-color="#059669" />
+    </linearGradient>
+  </defs>
+  <!-- Full rounded icon background -->
+  <rect x="0" y="0" width="512" height="512" rx="108" fill="url(#bgGrad)" />
+  <rect x="14" y="14" width="484" height="484" rx="96" fill="none" stroke="#334155" stroke-width="6" />
+
+  <!-- Warehouse roof & frame -->
+  <path
+    d="M96 206 L256 108 L416 206 L416 396 C416 409 405 420 392 420 L120 420 C107 420 96 409 96 396 Z"
+    fill="#1e293b"
+    stroke="#e2e8f0"
+    stroke-width="20"
+    stroke-linejoin="round"
+  />
+
+  <!-- Rack bays / fabric shelves -->
+  <rect x="148" y="232" width="216" height="42" rx="10" fill="url(#emeraldAccent)" />
+  <rect x="148" y="294" width="216" height="42" rx="10" fill="#38bdf8" />
+  <rect x="148" y="356" width="144" height="42" rx="10" fill="#f59e0b" />
+  <circle cx="338" cy="377" r="21" fill="#10b981" />
+</svg>

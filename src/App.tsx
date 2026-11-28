@@ -41,6 +41,8 @@ import { saveLineAllocationsToFirestore, subscribeToLineAllocations, testFiresto
 import FabricStoreTab from './components/FabricStoreTab';
 import { PublicRackView } from './components/fabric-store/PublicRackView';
 import { BrFabricUpdateView, BrFabricUpdateRow } from './components/BrFabricUpdateView';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 const GOOGLE_SPREADSHEET_ID = '13JOa8EhpNDESBd7aEVpyu8PUjfh_-Fgk';
 const SHEET_BASE = `https://docs.google.com/spreadsheets/d/${GOOGLE_SPREADSHEET_ID}`;
@@ -1177,25 +1179,28 @@ export default function App() {
 
   if (publicRackCode) {
     return (
-      <PublicRackView
-        rackCode={publicRackCode}
-        onExitPublicView={() => {
-          syncRackUrlParam(null);
-          setPublicRackCode(null);
-        }}
-        onSelectOtherRack={(newCode) => {
-          const clean = newCode.trim().toUpperCase();
-          syncRackUrlParam(clean);
-          setPublicRackCode(clean);
-        }}
-        onEnterManageMode={(rackId) => {
-          syncRackUrlParam(null);
-          setPublicRackCode(null);
-          setGlobalFilter('');
-          setActiveTabName('__FABRIC_STORE__');
-          setPendingManageRackId(rackId);
-        }}
-      />
+      <>
+        <PublicRackView
+          rackCode={publicRackCode}
+          onExitPublicView={() => {
+            syncRackUrlParam(null);
+            setPublicRackCode(null);
+          }}
+          onSelectOtherRack={(newCode) => {
+            const clean = newCode.trim().toUpperCase();
+            syncRackUrlParam(clean);
+            setPublicRackCode(clean);
+          }}
+          onEnterManageMode={(rackId) => {
+            syncRackUrlParam(null);
+            setPublicRackCode(null);
+            setGlobalFilter('');
+            setActiveTabName('__FABRIC_STORE__');
+            setPendingManageRackId(rackId);
+          }}
+        />
+        <OfflineIndicator />
+      </>
     );
   }
 
@@ -1263,6 +1268,8 @@ export default function App() {
               <RefreshCw size={14} className={isRefreshing ? 'animate-spin' : ''} />
               <span>{isRefreshing ? 'Syncing...' : 'Refresh Now'}</span>
             </button>
+
+            <PWAInstallButton />
           </div>
         </header>
 
@@ -2818,6 +2825,7 @@ export default function App() {
         </div>
       </footer>
       </div>
+      <OfflineIndicator />
     </div>
   );
 }
