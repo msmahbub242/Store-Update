@@ -48,16 +48,23 @@ const GOOGLE_SPREADSHEET_ID = '13JOa8EhpNDESBd7aEVpyu8PUjfh_-Fgk';
 const SHEET_BASE = `https://docs.google.com/spreadsheets/d/${GOOGLE_SPREADSHEET_ID}`;
 const DISCOVERY_URL = `${SHEET_BASE}/htmlview`;
 
+const BR_FABRIC_SPREADSHEET_ID = '1LGAbp8DHlwl4xlFDFkuMUk4EoXSo-AcY';
+const BR_FABRIC_SHEET_BASE = `https://docs.google.com/spreadsheets/d/${BR_FABRIC_SPREADSHEET_ID}`;
+const BR_FABRIC_DISCOVERY_URL = `${BR_FABRIC_SHEET_BASE}/htmlview`;
+const BR_FABRIC_DEFAULT_GID = '1522158708';
+const LEGACY_BR_FABRIC_GIDS = new Set(['847751726', '1394969873', '1755552135']);
+
 interface TabItem {
   name: string;
   gid: string;
+  spreadsheetId?: string;
 }
 
 const INITIAL_TABS: TabItem[] = [
   { name: 'LC WAIKIKI(Tariq sir)', gid: '1010418228' },
   { name: 'Madam', gid: '1241943445' },
   { name: 'BR Fahim Sujoy', gid: '1104604649' },
-  { name: 'BR FABRIC UPDATE', gid: '847751726' },
+  { name: 'BR FABRIC UPDATE', gid: BR_FABRIC_DEFAULT_GID, spreadsheetId: BR_FABRIC_SPREADSHEET_ID },
   { name: 'Monoprix', gid: '1867240217' },
   { name: 'TESCO', gid: '1231388255' },
   { name: 'OVS', gid: '184665161' },
@@ -65,6 +72,27 @@ const INITIAL_TABS: TabItem[] = [
 
 const isBrFabricUpdateTab = (name: string) =>
   name.trim().toUpperCase() === 'BR FABRIC UPDATE';
+
+const ensureBrFabricUpdateTab = (tabList: TabItem[], discoveredBrTab?: TabItem | null): TabItem[] => {
+  const existingBr = tabList.find((t) => isBrFabricUpdateTab(t.name));
+  const cleanTabs = tabList.filter((t) => !isBrFabricUpdateTab(t.name));
+  const existingGid =
+    existingBr?.gid && !LEGACY_BR_FABRIC_GIDS.has(existingBr.gid) ? existingBr.gid : '';
+
+  const brTab: TabItem = {
+    name: discoveredBrTab?.name || existingBr?.name || 'BR FABRIC UPDATE',
+    gid: discoveredBrTab?.gid || existingGid || BR_FABRIC_DEFAULT_GID,
+    spreadsheetId: BR_FABRIC_SPREADSHEET_ID,
+  };
+
+  const brSujoyIdx = cleanTabs.findIndex((t) => t.name.toLowerCase().includes('br fahim'));
+  if (brSujoyIdx !== -1) {
+    cleanTabs.splice(brSujoyIdx + 1, 0, brTab);
+  } else {
+    cleanTabs.push(brTab);
+  }
+  return cleanTabs;
+};
 
 const TOTAL_SEWING_LINES = 15;
 const ALL_LINE_NAMES = Array.from({ length: TOTAL_SEWING_LINES }, (_, i) => `Line ${String(i + 1).padStart(2, '0')}`);
@@ -122,7 +150,9 @@ export default function App() {
       const cached = localStorage.getItem(TABS_LIST_CACHE_KEY);
       if (cached) {
         const parsed = JSON.parse(cached);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          return ensureBrFabricUpdateTab(parsed);
+        }
       }
     } catch (e) {
       console.warn('Failed to parse cached tabs list', e);
@@ -331,54 +361,68 @@ export default function App() {
     }
   }, [lastUpdated]);
 
-  // 1. Discover tabs and GIDs dynamically from htmlview (with cache-busting & non-blocking timeout)
+  // 1. Discover tabs and GIDs dynamically from htmlview (main buyer sheet + transferred BR FABRIC UPDATE sheet)
   const discoverTabs = useCallback(async (): Promise<TabItem[]> => {
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 7000);
-      const bustUrl = `${DISCOVERY_URL}?_cb=${Date.now()}`;
-      const res = await fetch(bustUrl, {
-        signal: controller.signal,
-        cache: 'no-store',
-      });
-      clearTimeout(timeoutId);
-      if (!res.ok) return tabs;
-      const html = await res.text();
-      
+    const parseTabsFromHtml = (html: string, spreadsheetId?: string): TabItem[] => {
       const regex = /items\.push\(\{name:\s*"([^"]+)",\s*pageUrl:[^}]+gid:\s*"([^"]+)"/g;
-      const foundTabs: TabItem[] = [];
+      const list: TabItem[] = [];
       let match;
       while ((match = regex.exec(html)) !== null) {
         const name = match[1];
         const gid = match[2];
         const lowerName = name.toLowerCase().trim();
-        const isExcluded = 
-          lowerName.startsWith('sheet4') || 
+        const isExcluded =
+          lowerName.startsWith('sheet4') ||
           lowerName.startsWith('sheet9') ||
           lowerName.includes('thread') ||
           lowerName.includes('elastic');
 
         if (!isExcluded) {
-          foundTabs.push({ name, gid });
+          list.push(spreadsheetId ? { name, gid, spreadsheetId } : { name, gid });
         }
+      }
+      return list;
+    };
+
+    try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 7000);
+      const cb = Date.now();
+
+      const [mainResult, brFabricResult] = await Promise.allSettled([
+        fetch(`${DISCOVERY_URL}?_cb=${cb}`, { signal: controller.signal, cache: 'no-store' }),
+        fetch(`${BR_FABRIC_DISCOVERY_URL}?_cb=${cb}`, { signal: controller.signal, cache: 'no-store' }),
+      ]);
+      clearTimeout(timeoutId);
+
+      let discoveredMainTabs: TabItem[] = [];
+      if (mainResult.status === 'fulfilled' && mainResult.value.ok) {
+        const mainHtml = await mainResult.value.text();
+        discoveredMainTabs = parseTabsFromHtml(mainHtml);
       }
 
-      if (foundTabs.length > 0) {
-        // Ensure BR FABRIC UPDATE stays positioned immediately after BR Fahim Sujoy
-        const brFabricIdx = foundTabs.findIndex(t => isBrFabricUpdateTab(t.name));
-        const brSujoyIdx = foundTabs.findIndex(t => t.name.toLowerCase().includes('br fahim'));
-        if (brFabricIdx !== -1 && brSujoyIdx !== -1 && brFabricIdx !== brSujoyIdx + 1) {
-          const [brFabTab] = foundTabs.splice(brFabricIdx, 1);
-          const updatedSujoyIdx = foundTabs.findIndex(t => t.name.toLowerCase().includes('br fahim'));
-          foundTabs.splice(updatedSujoyIdx + 1, 0, brFabTab);
-        }
-        setTabs(foundTabs);
-        return foundTabs;
+      let discoveredBrTab: TabItem | null = null;
+      if (brFabricResult.status === 'fulfilled' && brFabricResult.value.ok) {
+        const brHtml = await brFabricResult.value.text();
+        const brTabs = parseTabsFromHtml(brHtml, BR_FABRIC_SPREADSHEET_ID);
+        discoveredBrTab =
+          brTabs.find((t) => isBrFabricUpdateTab(t.name)) ||
+          brTabs[0] ||
+          null;
       }
+
+      const baseList =
+        discoveredMainTabs.length > 0
+          ? discoveredMainTabs
+          : tabs;
+      const mergedTabs = ensureBrFabricUpdateTab(baseList, discoveredBrTab);
+      setTabs(mergedTabs);
+      return mergedTabs;
     } catch (err) {
       console.warn('Could not refresh tabs dynamically from htmlview:', err);
     }
-    return tabs;
+    const normalizedFallback = ensureBrFabricUpdateTab(tabs);
+    return normalizedFallback;
   }, [tabs]);
 
   // Multi-block parser tailored for "BR FABRIC UPDATE" (FILE NO / PO / STYLE blocks + COLOR/SIZE rows + unit columns)
@@ -533,16 +577,21 @@ export default function App() {
   // Helper to fetch and parse a single tab's CSV with cache-busting & fast timeout protection
   const parseSingleTab = async (tabItem: TabItem): Promise<any[]> => {
     const isFabricUpdateSheet =
-      tabItem.gid === '1394969873' ||
-      tabItem.gid === '1755552135' ||
+      tabItem.gid === BR_FABRIC_DEFAULT_GID ||
+      LEGACY_BR_FABRIC_GIDS.has(tabItem.gid) ||
       isBrFabricUpdateTab(tabItem.name);
+
+    const targetSpreadsheetId =
+      tabItem.spreadsheetId ||
+      (isFabricUpdateSheet ? BR_FABRIC_SPREADSHEET_ID : GOOGLE_SPREADSHEET_ID);
+    const targetSheetBase = `https://docs.google.com/spreadsheets/d/${targetSpreadsheetId}`;
 
     // For BR FABRIC UPDATE, export?format=csv preserves all text headers/labels (gviz strips text headers in numeric columns).
     // Standard buyer PO tabs continue using direct gviz CSV endpoint.
     const primaryUrl = isFabricUpdateSheet
-      ? `${SHEET_BASE}/export?format=csv&gid=${tabItem.gid}&_cb=${Date.now()}`
-      : `${SHEET_BASE}/gviz/tq?tqx=out:csv&gid=${tabItem.gid}&_cb=${Date.now()}`;
-    const fallbackUrl = `${SHEET_BASE}/gviz/tq?tqx=out:csv&gid=${tabItem.gid}&_cb=${Date.now()}`;
+      ? `${targetSheetBase}/export?format=csv&gid=${tabItem.gid}&_cb=${Date.now()}`
+      : `${targetSheetBase}/gviz/tq?tqx=out:csv&gid=${tabItem.gid}&_cb=${Date.now()}`;
+    const fallbackUrl = `${targetSheetBase}/gviz/tq?tqx=out:csv&gid=${tabItem.gid}&_cb=${Date.now()}`;
 
     const fetchCsvText = async (url: string): Promise<string> => {
       const controller = new AbortController();
