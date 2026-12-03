@@ -515,7 +515,11 @@ export default function App() {
 
       const sizeVal = row[colMap.size] || '';
       const diaVal = row[colMap.dia] || '';
-      const isCrossRow = /^cross$/i.test(sizeVal);
+      const upperSizeVal = sizeVal.trim().toUpperCase();
+      const isCrossRow =
+        upperSizeVal === 'CROSS' ||
+        upperSizeVal === 'BINDING' ||
+        upperSizeVal.includes('BINDING');
       const isTotalRow =
         !isCrossRow &&
         ((!sizeVal && !diaVal) ||

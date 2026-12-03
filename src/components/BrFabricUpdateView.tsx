@@ -66,6 +66,60 @@ interface PoBlock {
   colorSections: ColorSection[];
 }
 
+interface CombinedSizeSummaryRow {
+  label: string;
+  dias: string;
+  fileReq: number;
+  overCon: number;
+  addReplace: number;
+  totalReq: number;
+  storeRcvd: number;
+  rcvdBal: number;
+  cuttingSupply: number;
+  storeInHand: number;
+  reqSupBal: number;
+  remarks: string;
+}
+
+interface CombinedColorSummary {
+  color: string;
+  files: string[];
+  pos: string[];
+  styles: string[];
+  sizeRows: CombinedSizeSummaryRow[];
+  sizeTotal: CombinedSizeSummaryRow;
+  bindingRows: CombinedSizeSummaryRow[];
+  grandReq: number;
+  grandRcvd: number;
+  grandBal: number;
+  grandAddReplace: number;
+}
+
+const isBindingOrCrossSize = (sz?: string): boolean => {
+  const u = (sz || '').trim().toUpperCase();
+  return u === 'CROSS' || u === 'BINDING' || u.includes('BINDING');
+};
+
+const CANONICAL_SIZE_ORDER = [
+  'XXS',
+  'XS',
+  'S',
+  'M',
+  'L',
+  'XL',
+  '2XL',
+  'XXL',
+  '3XL',
+  'XXXL',
+  '4XL',
+  '5XL',
+];
+
+const getSizeOrderIndex = (size: string): number => {
+  const idx = CANONICAL_SIZE_ORDER.indexOf(size.trim().toUpperCase());
+  return idx === -1 ? 999 : idx;
+};
+
 interface ColorTheme {
   swatchHex: string;
   swatchRing: string;
@@ -217,7 +271,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
   const [selectedStyle, setSelectedStyle] = useState<string>('ALL');
   const [selectedSize, setSelectedSize] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
-  const [viewMode, setViewMode] = useState<'grouped' | 'flat'>('grouped');
+  const [viewMode, setViewMode] = useState<'summary' | 'grouped' | 'flat'>('grouped');
 
   const effectiveQuery = (globalFilter || localSearch).trim().toLowerCase();
 
@@ -384,7 +438,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
       const cSec = block.colorMap.get(colorName)!;
       if (r._isTotalRow) {
         cSec.totalRows.push(r);
-      } else if (r._isCrossRow || /^cross$/i.test(r.SIZE)) {
+      } else if (r._isCrossRow || isBindingOrCrossSize(r.SIZE)) {
         cSec.crossRows.push(r);
       } else {
         cSec.detailRows.push(r);
@@ -398,6 +452,169 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
       style: b.style,
       colorSections: Array.from(b.colorMap.values()),
     }));
+  }, [filteredRows]);
+
+  // Combine ALL Styles, POs, and File Nos into a Color-Wise Summary:
+  // Sizes (S -> 2XL) -> S-2XL Total -> Binding (below Total)
+  const colorSummaries = useMemo<CombinedColorSummary[]>(() => {
+    interface MutableBucket {
+      dias: Set<string>;
+      fileReq: number;
+      overCon: number;
+      addReplace: number;
+      totalReq: number;
+      storeRcvd: number;
+      rcvdBal: number;
+      cuttingSupply: number;
+      storeInHand: number;
+      reqSupBal: number;
+      remarks: Set<string>;
+    }
+
+    const createBucket = (): MutableBucket => ({
+      dias: new Set<string>(),
+      fileReq: 0,
+      overCon: 0,
+      addReplace: 0,
+      totalReq: 0,
+      storeRcvd: 0,
+      rcvdBal: 0,
+      cuttingSupply: 0,
+      storeInHand: 0,
+      reqSupBal: 0,
+      remarks: new Set<string>(),
+    });
+
+    const addRowToBucket = (bucket: MutableBucket, r: BrFabricUpdateRow) => {
+      const dia = (r.DIA || '').trim();
+      if (dia && dia !== '-') bucket.dias.add(dia);
+      bucket.fileReq += r._fileReqNum || 0;
+      bucket.overCon += r._overConNum || 0;
+      bucket.addReplace += r._addReplaceNum || 0;
+      bucket.totalReq += r._totalReqNum || 0;
+      bucket.storeRcvd += r._storeRcvdNum || 0;
+      bucket.rcvdBal += r._rcvdBalNum || 0;
+      bucket.cuttingSupply += r._cuttingSupplyNum || 0;
+      bucket.storeInHand += r._storeInHandNum || 0;
+      bucket.reqSupBal += r._reqSupBalNum || 0;
+
+      const rem = (r.REMARKS || '').trim();
+      if (rem && rem !== '-' && !/^#(REF|N\/A|VALUE|DIV\/0|NAME)\!?$/i.test(rem)) {
+        bucket.remarks.add(rem);
+      }
+    };
+
+    const finalizeBucket = (label: string, b: MutableBucket): CombinedSizeSummaryRow => ({
+      label,
+      dias: b.dias.size > 0 ? Array.from(b.dias).join(', ') : '-',
+      fileReq: b.fileReq,
+      overCon: b.overCon,
+      addReplace: b.addReplace,
+      totalReq: b.totalReq,
+      storeRcvd: b.storeRcvd,
+      rcvdBal: b.rcvdBal,
+      cuttingSupply: b.cuttingSupply,
+      storeInHand: b.storeInHand,
+      reqSupBal: b.reqSupBal,
+      remarks: b.remarks.size > 0 ? Array.from(b.remarks).join(', ') : '',
+    });
+
+    const colorAccMap = new Map<
+      string,
+      {
+        color: string;
+        files: Set<string>;
+        pos: Set<string>;
+        styles: Set<string>;
+        sizeBuckets: Map<string, MutableBucket>;
+        bindingBuckets: Map<string, MutableBucket>;
+      }
+    >();
+
+    filteredRows.forEach((r) => {
+      const colorName = (r.COLOR || '').trim();
+      if (!colorName || colorName === '-' || colorName === 'TOTAL' || r._isTotalRow) return;
+
+      if (!colorAccMap.has(colorName)) {
+        colorAccMap.set(colorName, {
+          color: colorName,
+          files: new Set<string>(),
+          pos: new Set<string>(),
+          styles: new Set<string>(),
+          sizeBuckets: new Map<string, MutableBucket>(),
+          bindingBuckets: new Map<string, MutableBucket>(),
+        });
+      }
+
+      const acc = colorAccMap.get(colorName)!;
+      if (r['File No'] && r['File No'] !== '-') acc.files.add(r['File No']);
+      if (r.PO && r.PO !== '-') acc.pos.add(r.PO);
+      if (r.STYLE && r.STYLE !== '-') acc.styles.add(r.STYLE);
+
+      const rawSize = (r.SIZE || '-').trim();
+      const sizeKey = rawSize.toUpperCase();
+
+      if (r._isCrossRow || isBindingOrCrossSize(rawSize)) {
+        if (!acc.bindingBuckets.has(sizeKey)) {
+          acc.bindingBuckets.set(sizeKey, createBucket());
+        }
+        addRowToBucket(acc.bindingBuckets.get(sizeKey)!, r);
+      } else {
+        if (!acc.sizeBuckets.has(sizeKey)) {
+          acc.sizeBuckets.set(sizeKey, createBucket());
+        }
+        addRowToBucket(acc.sizeBuckets.get(sizeKey)!, r);
+      }
+    });
+
+    return Array.from(colorAccMap.values()).map((acc) => {
+      const sortedSizeEntries = Array.from(acc.sizeBuckets.entries()).sort(([a], [b]) => {
+        const oa = getSizeOrderIndex(a);
+        const ob = getSizeOrderIndex(b);
+        if (oa !== ob) return oa - ob;
+        return 0;
+      });
+
+      const sizeRows = sortedSizeEntries.map(([sz, bucket]) => finalizeBucket(sz, bucket));
+
+      // Sum S-2XL (all body size rows) for the Color Total row
+      const totalBucket = createBucket();
+      sizeRows.forEach((sr) => {
+        totalBucket.fileReq += sr.fileReq;
+        totalBucket.overCon += sr.overCon;
+        totalBucket.addReplace += sr.addReplace;
+        totalBucket.totalReq += sr.totalReq;
+        totalBucket.storeRcvd += sr.storeRcvd;
+        totalBucket.rcvdBal += sr.rcvdBal;
+        totalBucket.cuttingSupply += sr.cuttingSupply;
+        totalBucket.storeInHand += sr.storeInHand;
+        totalBucket.reqSupBal += sr.reqSupBal;
+      });
+      const sizeTotal = finalizeBucket('Total (S–2XL)', totalBucket);
+
+      const bindingRows = Array.from(acc.bindingBuckets.entries()).map(([lbl, bucket]) =>
+        finalizeBucket(lbl, bucket)
+      );
+
+      const bindingReq = bindingRows.reduce((s, b) => s + b.totalReq, 0);
+      const bindingRcvd = bindingRows.reduce((s, b) => s + b.storeRcvd, 0);
+      const bindingBal = bindingRows.reduce((s, b) => s + b.rcvdBal, 0);
+      const bindingAddRep = bindingRows.reduce((s, b) => s + b.addReplace, 0);
+
+      return {
+        color: acc.color,
+        files: Array.from(acc.files),
+        pos: Array.from(acc.pos),
+        styles: Array.from(acc.styles),
+        sizeRows,
+        sizeTotal,
+        bindingRows,
+        grandReq: sizeTotal.totalReq + bindingReq,
+        grandRcvd: sizeTotal.storeRcvd + bindingRcvd,
+        grandBal: sizeTotal.rcvdBal + bindingBal,
+        grandAddReplace: sizeTotal.addReplace + bindingAddRep,
+      };
+    });
   }, [filteredRows]);
 
   const summarizeColorSection = (sec: ColorSection) => {
@@ -616,7 +833,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                   viewMode === 'grouped' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:text-slate-900'
                 }`}
               >
-                <LayoutGrid size={14} />
+                <LayoutGrid size={14} className="shrink-0" />
                 <span>Color Sections ({totals.colorCount})</span>
               </button>
               <button
@@ -625,7 +842,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                   viewMode === 'flat' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:text-slate-900'
                 }`}
               >
-                <TableIcon size={14} />
+                <TableIcon size={14} className="shrink-0" />
                 <span>Sheet Table ({filteredRows.length})</span>
               </button>
             </div>
@@ -634,7 +851,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
 
         {/* Filtering System Under Search Box */}
         <div className="pt-2.5 sm:pt-3 border-t border-slate-200 space-y-2.5 sm:space-y-3">
-          {/* Color Quick-Filter Strip */}
+          {/* Color Quick-Filter Strip + Combined All-Files Color Summary Tab */}
           <div className="flex flex-nowrap overflow-x-auto scrollbar-none pb-0.5 sm:pb-0 sm:flex-wrap items-center gap-1.5 sm:gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-extrabold uppercase tracking-wider text-slate-600 mr-1 whitespace-nowrap shrink-0">
               <Filter size={13} className="text-blue-700" />
@@ -642,15 +859,33 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
             </span>
 
             <button
-              onClick={() => setSelectedColor('ALL')}
+              onClick={() => {
+                setSelectedColor('ALL');
+                if (viewMode === 'summary') setViewMode('grouped');
+              }}
               className={`min-h-[34px] px-3 py-1.5 rounded-lg text-xs font-bold border transition cursor-pointer whitespace-nowrap shrink-0 ${
-                selectedColor === 'ALL'
+                selectedColor === 'ALL' && viewMode !== 'summary'
                   ? 'bg-slate-900 text-white border-slate-900'
                   : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
               }`}
             >
               All ({filterOptions.colors.length})
             </button>
+
+            <button
+              onClick={() => setViewMode(viewMode === 'summary' ? 'grouped' : 'summary')}
+              className={`min-h-[34px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-extrabold border transition cursor-pointer whitespace-nowrap shrink-0 ${
+                viewMode === 'summary'
+                  ? 'bg-indigo-700 text-white border-indigo-800 shadow-xs'
+                  : 'bg-indigo-50 text-indigo-800 border-indigo-300 hover:bg-indigo-100'
+              }`}
+              title="Combine all matching Files, POs & Styles into Color-Wise Total Summary (S–2XL + Binding)"
+            >
+              <Layers size={13} className="shrink-0" />
+              <span>Color Summary (All Files · {colorSummaries.length})</span>
+            </button>
+
+            <span className="h-5 w-px bg-slate-300 mx-0.5 shrink-0" aria-hidden="true" />
 
             {filterOptions.colors.map(({ name, count, theme }) => {
               const active = selectedColor === name;
@@ -815,6 +1050,244 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
             </button>
           )}
         </div>
+      ) : viewMode === 'summary' ? (
+        /* Combined Color-Wise Total Summary across all Styles, POs & File Nos */
+        <div className="space-y-4 sm:space-y-6">
+          <div className="bg-slate-900 text-white rounded-xl border border-slate-800 px-3.5 sm:px-5 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <span className="font-extrabold uppercase tracking-wide text-amber-300">
+                Combined Color-Wise Summary
+              </span>
+              <span className="text-slate-300 font-semibold">
+                All matching Files ({filterOptions.files.length}), POs ({filterOptions.pos.length}) &amp; Styles ({filterOptions.styles.length}) combined · S–2XL Total + Binding below Total
+              </span>
+            </div>
+            <div className="flex items-center gap-3">
+              <span className="font-mono font-bold text-emerald-300">
+                {colorSummaries.length} Color(s)
+              </span>
+              <button
+                onClick={() => setViewMode('grouped')}
+                className="px-2.5 py-1 rounded-md bg-white/10 hover:bg-white/20 text-white text-xs font-bold border border-white/20 transition cursor-pointer whitespace-nowrap"
+              >
+                ← File-Wise View
+              </button>
+            </div>
+          </div>
+
+          {colorSummaries.map((cs, csIdx) => {
+            const theme = colorThemeLookup.get(cs.color) || getColorTheme(cs.color, csIdx);
+            const fmtKgCell = (val: number) => `${fmtKg(val)} Kg`;
+            const fmtPlainCell = (val: number) => fmtKg(val);
+
+            return (
+              <section
+                key={`combined-color-${cs.color}`}
+                className={`rounded-xl border-2 ${theme.outerBorder} overflow-hidden bg-white shadow-xs`}
+              >
+                {/* Distinct Color Header Strip with Combined File / PO / Style Info */}
+                <div
+                  className={`${theme.headerBg} ${theme.headerText} px-3.5 sm:px-5 py-3 sm:py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 sm:gap-3`}
+                >
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2.5 sm:gap-3 flex-wrap">
+                      <span
+                        className={`h-5 w-5 rounded border border-white/70 ring-2 ${theme.swatchRing} shrink-0`}
+                        style={{ backgroundColor: theme.swatchHex }}
+                        aria-hidden="true"
+                      />
+                      <h3 className="text-base sm:text-lg font-extrabold tracking-wide uppercase">
+                        {cs.color}
+                      </h3>
+                      <span className={`text-xs font-mono font-bold ${theme.headerMuted}`}>
+                        · {cs.files.length} File(s) · {cs.pos.length} PO(s) · {cs.styles.length} Style(s)
+                      </span>
+                    </div>
+                    <p className={`text-[11px] sm:text-xs font-mono ${theme.headerMuted} break-words`}>
+                      Files: {cs.files.join(', ') || '-'} · POs: {cs.pos.join(', ') || '-'}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-x-4 sm:gap-x-5 gap-y-1 text-xs sm:text-sm font-mono tabular-nums">
+                    <span>
+                      <span className={theme.headerMuted}>S–2XL Req:</span>{' '}
+                      <strong className="font-extrabold">{fmtKg(cs.sizeTotal.totalReq)} Kg</strong>
+                    </span>
+                    {cs.bindingRows.length > 0 && (
+                      <span>
+                        <span className={theme.headerMuted}>Binding:</span>{' '}
+                        <strong className="font-extrabold">
+                          {fmtKg(cs.bindingRows.reduce((s, b) => s + b.totalReq, 0))} Kg
+                        </strong>
+                      </span>
+                    )}
+                    <span>
+                      <span className={theme.headerMuted}>Total Req:</span>{' '}
+                      <strong className="font-extrabold">{fmtKg(cs.grandReq)} Kg</strong>
+                    </span>
+                    <span>
+                      <span className={theme.headerMuted}>Rcvd:</span>{' '}
+                      <strong className="font-extrabold">{fmtKg(cs.grandRcvd)} Kg</strong>
+                    </span>
+                    <span>
+                      <span className={theme.headerMuted}>Bal:</span>{' '}
+                      <strong className={`font-extrabold ${cs.grandBal < 0 ? 'text-rose-200' : ''}`}>
+                        {fmtKg(cs.grandBal)} Kg
+                      </strong>
+                    </span>
+                  </div>
+                </div>
+
+                {/* Combined Color Size Matrix Table */}
+                <div className="overflow-x-auto">
+                  <table className="w-full text-center border-collapse">
+                    <thead>
+                      <tr className="bg-slate-100 text-slate-950">
+                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
+                          Color
+                        </th>
+                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
+                          Size
+                        </th>
+                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
+                          Dia
+                        </th>
+                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
+                          File Req
+                        </th>
+                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
+                          Over Con
+                        </th>
+                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-amber-50 text-amber-950">
+                          Need Add / Rep
+                        </th>
+                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-blue-100/80 text-blue-950">
+                          Total Req Qty
+                        </th>
+                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-emerald-100/80 text-emerald-950">
+                          Store Rcvd
+                        </th>
+                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-rose-50 text-rose-950">
+                          Rcvd Balance
+                        </th>
+                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
+                          Cutting Supply
+                        </th>
+                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-indigo-100/80 text-indigo-950">
+                          Store In Hand
+                        </th>
+                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-amber-50 text-amber-950">
+                          Req-Sup Bal
+                        </th>
+                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
+                          Remarks
+                        </th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {cs.sizeRows.map((sr, idx) => (
+                        <tr
+                          key={`${cs.color}-sz-${sr.label}`}
+                          className={`${idx % 2 === 0 ? theme.rowEvenBg : theme.rowOddBg} hover:bg-blue-50/50 transition-colors`}
+                        >
+                          <td className="px-3.5 py-3 text-sm font-extrabold text-slate-950 border border-slate-300 text-center whitespace-nowrap">
+                            <span className="inline-flex items-center justify-center gap-2">
+                              <span
+                                className="h-3 w-3 rounded-xs border border-slate-500 shrink-0"
+                                style={{ backgroundColor: theme.swatchHex }}
+                                aria-hidden="true"
+                              />
+                              <span>{cs.color}</span>
+                            </span>
+                          </td>
+                          <td className="px-3.5 py-3 text-sm font-extrabold text-slate-950 border border-slate-300 text-center whitespace-nowrap">
+                            {sr.label}
+                          </td>
+                          <td className="px-3.5 py-3 text-sm font-mono tabular-nums text-center font-extrabold text-slate-800 border border-slate-300 whitespace-nowrap">
+                            {sr.dias}
+                          </td>
+                          {renderMetricCell(fmtKgCell(sr.fileReq), sr.fileReq)}
+                          {renderMetricCell(fmtPlainCell(sr.overCon), sr.overCon)}
+                          {renderMetricCell(fmtPlainCell(sr.addReplace), sr.addReplace, 'bal')}
+                          {renderMetricCell(fmtKgCell(sr.totalReq), sr.totalReq, 'req')}
+                          {renderMetricCell(fmtKgCell(sr.storeRcvd), sr.storeRcvd, 'rcvd')}
+                          {renderMetricCell(fmtKgCell(sr.rcvdBal), sr.rcvdBal, 'bal')}
+                          {renderMetricCell(fmtKgCell(sr.cuttingSupply), sr.cuttingSupply)}
+                          {renderMetricCell(fmtKgCell(sr.storeInHand), sr.storeInHand, 'hand')}
+                          {renderMetricCell(fmtKgCell(sr.reqSupBal), sr.reqSupBal, 'bal')}
+                          <td className="px-3.5 py-3 text-sm font-semibold text-slate-800 border border-slate-300 text-center min-w-[120px] max-w-[260px] break-words">
+                            {sr.remarks || '-'}
+                          </td>
+                        </tr>
+                      ))}
+
+                      {/* Size S-2XL Total Row */}
+                      {cs.sizeRows.length > 0 && (
+                        <tr className={`${theme.totalBg} font-extrabold text-slate-950 border-t-2 border-slate-400`}>
+                          <td
+                            colSpan={3}
+                            className="px-3.5 py-3.5 text-sm font-extrabold uppercase tracking-wider text-slate-950 border border-slate-300 text-center whitespace-nowrap"
+                          >
+                            {cs.color} Total ({selectedSize !== 'ALL' ? selectedSize : 'S–2XL'})
+                          </td>
+                          {renderMetricCell(fmtKgCell(cs.sizeTotal.fileReq), cs.sizeTotal.fileReq, undefined, true)}
+                          {renderMetricCell(fmtPlainCell(cs.sizeTotal.overCon), cs.sizeTotal.overCon, undefined, true)}
+                          {renderMetricCell(fmtPlainCell(cs.sizeTotal.addReplace), cs.sizeTotal.addReplace, 'bal', true)}
+                          {renderMetricCell(fmtKgCell(cs.sizeTotal.totalReq), cs.sizeTotal.totalReq, 'req', true)}
+                          {renderMetricCell(fmtKgCell(cs.sizeTotal.storeRcvd), cs.sizeTotal.storeRcvd, 'rcvd', true)}
+                          {renderMetricCell(fmtKgCell(cs.sizeTotal.rcvdBal), cs.sizeTotal.rcvdBal, 'bal', true)}
+                          {renderMetricCell(fmtKgCell(cs.sizeTotal.cuttingSupply), cs.sizeTotal.cuttingSupply, undefined, true)}
+                          {renderMetricCell(fmtKgCell(cs.sizeTotal.storeInHand), cs.sizeTotal.storeInHand, 'hand', true)}
+                          {renderMetricCell(fmtKgCell(cs.sizeTotal.reqSupBal), cs.sizeTotal.reqSupBal, 'bal', true)}
+                          <td className="px-3.5 py-3.5 text-sm font-bold text-slate-900 border border-slate-300 text-center">
+                            -
+                          </td>
+                        </tr>
+                      )}
+
+                      {/* Binding Row(s) Below Total */}
+                      {cs.bindingRows.map((br) => (
+                        <tr
+                          key={`${cs.color}-bind-${br.label}`}
+                          className="bg-amber-50/60 hover:bg-amber-50 text-slate-950 border-t border-slate-300 transition-colors"
+                        >
+                          <td className="px-3.5 py-3 text-sm font-extrabold text-slate-950 border border-slate-300 text-center whitespace-nowrap">
+                            <span className="inline-flex items-center justify-center gap-2">
+                              <span
+                                className="h-3 w-3 rounded-xs border border-slate-500 shrink-0"
+                                style={{ backgroundColor: theme.swatchHex }}
+                                aria-hidden="true"
+                              />
+                              <span>{cs.color}</span>
+                            </span>
+                          </td>
+                          <td className="px-3.5 py-3 text-sm font-extrabold uppercase text-amber-950 border border-slate-300 text-center whitespace-nowrap">
+                            {br.label}
+                          </td>
+                          <td className="px-3.5 py-3 text-sm font-mono tabular-nums text-center font-extrabold text-slate-800 border border-slate-300 whitespace-nowrap">
+                            {br.dias}
+                          </td>
+                          {renderMetricCell(fmtKgCell(br.fileReq), br.fileReq)}
+                          {renderMetricCell(fmtPlainCell(br.overCon), br.overCon)}
+                          {renderMetricCell(fmtPlainCell(br.addReplace), br.addReplace, 'bal')}
+                          {renderMetricCell(fmtKgCell(br.totalReq), br.totalReq, 'req')}
+                          {renderMetricCell(fmtKgCell(br.storeRcvd), br.storeRcvd, 'rcvd')}
+                          {renderMetricCell(fmtKgCell(br.rcvdBal), br.rcvdBal, 'bal')}
+                          {renderMetricCell(fmtKgCell(br.cuttingSupply), br.cuttingSupply)}
+                          {renderMetricCell(fmtKgCell(br.storeInHand), br.storeInHand, 'hand')}
+                          {renderMetricCell(fmtKgCell(br.reqSupBal), br.reqSupBal, 'bal')}
+                          <td className="px-3.5 py-3 text-sm font-semibold text-slate-800 border border-slate-300 text-center min-w-[120px] max-w-[260px] break-words">
+                            {br.remarks || '-'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+            );
+          })}
+        </div>
       ) : viewMode === 'grouped' ? (
         <div className="space-y-6">
           {blocks.map((block) => (
@@ -871,7 +1344,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                           </h3>
                           {sec.crossRows.length > 0 && (
                             <span className={`text-xs sm:text-sm font-mono font-extrabold ${theme.headerMuted}`}>
-                              · CROSS: {sec.crossRows.map((c) => c.DIA).filter(Boolean).join(', ')}
+                              · {(sec.crossRows[0]?.SIZE || 'BINDING').toUpperCase()}: {sec.crossRows.map((c) => c.DIA).filter(Boolean).join(', ')}
                             </span>
                           )}
                         </div>
