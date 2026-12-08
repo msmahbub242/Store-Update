@@ -127,6 +127,7 @@ export const PushNotificationCenter: React.FC<PushNotificationCenterProps> = ({
   const [isSubscribed, setIsSubscribed] = useState(false);
   const [isSubscribing, setIsSubscribing] = useState(false);
   const [pushStatusMsg, setPushStatusMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const cachedPublicKeyRef = useRef<string | null>(null);
 
   // Admin Broadcast Auth (Bearer token kept strictly in React memory)
   const [adminToken, setAdminToken] = useState<string | null>(null);
@@ -281,14 +282,83 @@ export const PushNotificationCenter: React.FC<PushNotificationCenterProps> = ({
     }
   }, []);
 
-  useEffect(() => {
-    if (isOpen && activeModalTab === 'broadcast') {
-      fetchAdminStatus();
-      if (adminToken) {
-        fetchSubscriberStats(adminToken);
+  const fetchVapidPublicKey = useCallback(async (forceRefresh = false): Promise<string> => {
+    if (!forceRefresh && cachedPublicKeyRef.current) {
+      return cachedPublicKeyRef.current;
+    }
+    let lastError = 'Could not fetch push key from server.';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const res = await fetch('/api/push/vapid-public-key', {
+          method: 'GET',
+          cache: 'no-store',
+          headers: { Accept: 'application/json' },
+        });
+        if (res.redirected) {
+          lastError = 'Session login redirect blocked push key request. Please reload this tab and try again.';
+          break;
+        }
+        if (!res.ok) {
+          lastError =
+            res.status === 404
+              ? 'Push key endpoint (/api/push/vapid-public-key) returned 404. Ensure the app server is running.'
+              : `Push server returned HTTP ${res.status}. Please try again in a moment.`;
+          if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt < 2) {
+            await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+            continue;
+          }
+          break;
+        }
+        const contentType = res.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+          lastError = 'Push server returned unexpected non-JSON response. Please reload the page.';
+          break;
+        }
+        const data = (await res.json()) as { publicKey?: string };
+        if (typeof data.publicKey === 'string' && data.publicKey.trim().length > 20) {
+          cachedPublicKeyRef.current = data.publicKey.trim();
+          return cachedPublicKeyRef.current;
+        }
+        lastError = 'Server returned an empty or invalid VAPID push key.';
+        break;
+      } catch (err) {
+        lastError =
+          err instanceof Error && err.message
+            ? `Could not reach push server (${err.message}).`
+            : 'Network error while fetching push key from server.';
+        if (attempt < 2) {
+          await new Promise((r) => setTimeout(r, 700 * (attempt + 1)));
+        }
       }
     }
-  }, [isOpen, activeModalTab, adminToken, fetchAdminStatus, fetchSubscriberStats]);
+    throw new Error(lastError);
+  }, []);
+
+  const getReadyPushRegistration = useCallback(async (): Promise<ServiceWorkerRegistration> => {
+    const existing = await navigator.serviceWorker.getRegistration('/');
+    if (existing?.active) return existing;
+
+    const readyPromise = navigator.serviceWorker.ready;
+    const timeoutPromise = new Promise<null>((resolve) => setTimeout(() => resolve(null), 3500));
+    const readyReg = await Promise.race([readyPromise, timeoutPromise]);
+    if (readyReg?.active) return readyReg;
+
+    const fallbackReg = await navigator.serviceWorker.register('/sw-push.js', { scope: '/' });
+    await navigator.serviceWorker.ready;
+    return fallbackReg;
+  }, []);
+
+  useEffect(() => {
+    if (isOpen) {
+      fetchVapidPublicKey(true).catch(() => {});
+      if (activeModalTab === 'broadcast') {
+        fetchAdminStatus();
+        if (adminToken) {
+          fetchSubscriberStats(adminToken);
+        }
+      }
+    }
+  }, [isOpen, activeModalTab, adminToken, fetchAdminStatus, fetchSubscriberStats, fetchVapidPublicKey]);
 
   const unreadCount = useMemo(
     () => notifications.filter((n) => !readIds.includes(n.id)).length,
@@ -327,11 +397,8 @@ export const PushNotificationCenter: React.FC<PushNotificationCenterProps> = ({
         return;
       }
 
-      const keyRes = await fetch('/api/push/vapid-public-key');
-      if (!keyRes.ok) throw new Error('Could not fetch push key from server.');
-      const { publicKey } = (await keyRes.json()) as { publicKey: string };
-
-      const reg = await navigator.serviceWorker.ready;
+      const publicKey = await fetchVapidPublicKey(false);
+      const reg = await getReadyPushRegistration();
       // Unsubscribe old key if VAPID changed, then subscribe cleanly
       const oldSub = await reg.pushManager.getSubscription();
       if (oldSub) {

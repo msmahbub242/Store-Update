@@ -217,6 +217,10 @@ async function loadFirestoreSubscriptions(): Promise<ServerSubscriptionRecord[]>
 async function createAppServer() {
   const app = express();
   app.use(express.json({ limit: '256kb' }));
+  app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    next();
+  });
 
   // Public VAPID key endpoint (never exposes private key)
   app.get('/api/push/vapid-public-key', (_req: Request, res: Response) => {
@@ -441,6 +445,10 @@ async function createAppServer() {
     });
   });
 
+  app.use('/api', (_req: Request, res: Response) => {
+    res.status(404).json({ error: 'API endpoint not found.' });
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
@@ -450,12 +458,10 @@ async function createAppServer() {
           enforce: 'post',
           transform(code, id) {
             if (id.includes('vite/dist/client/client.mjs')) {
-              return code
-                .replace(
-                  'transport.connect(createHMRHandler(handleMessage));',
-                  '/* WebSocket HMR disabled in middlewareMode */'
-                )
-                .replace('wsTransport.send(data);', '/* WebSocket send disabled */');
+              return code.replace(
+                /let wsTransport = createWebSocketModuleRunnerTransport\(\{[\s\S]*?pingInterval: hmrTimeout\s*\}\);/,
+                'let wsTransport = { async connect() {}, disconnect() {}, send() {} };'
+              );
             }
             return null;
           },
