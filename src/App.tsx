@@ -35,12 +35,17 @@ import {
   Columns3,
   Tag,
   ChevronDown,
-  ChevronUp
+  ChevronUp,
+  FileSpreadsheet,
+  CalendarDays
 } from 'lucide-react';
 import { saveLineAllocationsToFirestore, subscribeToLineAllocations, testFirestoreConnection } from './firebase';
 import FabricStoreTab from './components/FabricStoreTab';
 import { PublicRackView } from './components/fabric-store/PublicRackView';
 import { BrFabricUpdateView, BrFabricUpdateRow } from './components/BrFabricUpdateView';
+import { ReportGeneratorTab } from './components/ReportGeneratorTab';
+import { SewingPlanningTab } from './components/SewingPlanningTab';
+import { PushNotificationCenter } from './components/PushNotificationCenter';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 
@@ -215,8 +220,27 @@ export default function App() {
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
-  // activeTabName: can be a specific buyer tab name, '__ALL__', or '__LINE_WISE__'
-  const [activeTabName, setActiveTabName] = useState<string>('__LINE_WISE__');
+  // activeTabName: can be a specific buyer tab name, '__ALL__', '__LINE_WISE__', '__PLANNING__', '__FABRIC_STORE__', or '__REPORTS__'
+  const [activeTabName, setActiveTabName] = useState<string>(() => {
+    try {
+      const tabParam = new URLSearchParams(window.location.search).get('tab');
+      const allowedTabs = new Set([
+        '__LINE_WISE__',
+        '__PLANNING__',
+        '__ALL__',
+        '__FABRIC_STORE__',
+        'BR FABRIC UPDATE',
+        '__REPORTS__',
+      ]);
+      if (tabParam && allowedTabs.has(tabParam)) {
+        return tabParam;
+      }
+    } catch {
+      // ignore
+    }
+    return '__LINE_WISE__';
+  });
+  const [reportInitialMode, setReportInitialMode] = useState<'po' | 'line'>('po');
   const [globalFilter, setGlobalFilter] = useState('');
   const [columnFilters, setColumnFilters] = useState<Record<string, string>>({});
   const [hiddenColumns, setHiddenColumns] = useState<string[]>([]);
@@ -986,9 +1010,18 @@ export default function App() {
     });
   };
 
-  // Determine if Universal Search mode is active (when on BR FABRIC UPDATE, search stays scoped to BR FABRIC UPDATE)
+  const brFabricUpdateRows = useMemo(() => {
+    const entry = Object.entries(tabsData).find(([name]) => isBrFabricUpdateTab(name));
+    return (entry?.[1] || []) as BrFabricUpdateRow[];
+  }, [tabsData]);
+
+  // Determine if Universal Search mode is active (scoped inside BR FABRIC UPDATE, FABRIC STORE, PLANNING, and REPORTS)
   const isUniversalSearchActive =
-    globalFilter.trim().length > 0 && !isBrFabricUpdateTab(activeTabName);
+    globalFilter.trim().length > 0 &&
+    !isBrFabricUpdateTab(activeTabName) &&
+    activeTabName !== '__FABRIC_STORE__' &&
+    activeTabName !== '__PLANNING__' &&
+    activeTabName !== '__REPORTS__';
 
   // Active dataset for normal/all tabs
   const baseData = useMemo(() => {
@@ -1327,8 +1360,18 @@ export default function App() {
               </span>
             </div>
 
-            <div className="col-span-2 sm:col-span-1 px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-700 font-semibold font-mono text-center sm:text-left whitespace-nowrap">
+            <div className="px-2.5 sm:px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50 text-slate-700 font-semibold font-mono text-center sm:text-left whitespace-nowrap">
               {isRefreshing ? 'Syncing Sheet...' : `Sync: ${lastUpdated ? lastUpdated.toLocaleTimeString() : 'Connecting...'}`}
+            </div>
+
+            <div className="flex justify-center sm:justify-start">
+              <PushNotificationCenter
+                onNavigateTab={(tabName) => {
+                  setGlobalFilter('');
+                  setActiveTabName(tabName);
+                  setCurrentPage(1);
+                }}
+              />
             </div>
 
             <button
@@ -1341,7 +1384,7 @@ export default function App() {
               <span>{isRefreshing ? 'Syncing...' : 'Refresh Now'}</span>
             </button>
 
-            <div className="hidden sm:block">
+            <div className="hidden sm:flex items-center">
               <PWAInstallButton />
             </div>
           </div>
@@ -1363,8 +1406,8 @@ export default function App() {
           </div>
         )}
 
-        {/* Summary KPI Cards (Hidden inside Fabric Receiving & Supply and BR FABRIC UPDATE which have their own Store KPIs) */}
-        {((activeTabName !== '__FABRIC_STORE__' && !isBrFabricUpdateTab(activeTabName)) || isUniversalSearchActive) && (
+        {/* Summary KPI Cards (Hidden inside Fabric Store, Sewing Planning, Reports, and BR FABRIC UPDATE which have their own KPIs) */}
+        {((activeTabName !== '__FABRIC_STORE__' && activeTabName !== '__PLANNING__' && activeTabName !== '__REPORTS__' && !isBrFabricUpdateTab(activeTabName)) || isUniversalSearchActive) && (
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-4">
             {activeTabName === '__LINE_WISE__' && !isUniversalSearchActive ? (
               <>
@@ -1487,6 +1530,7 @@ export default function App() {
         )}
 
         {/* Search & Action Bar */}
+        {((activeTabName !== '__REPORTS__' && activeTabName !== '__PLANNING__') || isUniversalSearchActive) && (
         <div className="bg-white p-3 sm:p-4 rounded-xl border border-slate-300">
           <div className="flex flex-col md:flex-row items-stretch md:items-center justify-between gap-2.5 sm:gap-3">
             <div className="relative flex-1">
@@ -1566,6 +1610,19 @@ export default function App() {
                         <span>Table</span>
                       </button>
                     </div>
+
+                    <button
+                      onClick={() => {
+                        setGlobalFilter('');
+                        setReportInitialMode('line');
+                        setActiveTabName('__REPORTS__');
+                      }}
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-indigo-700 hover:bg-indigo-800 text-white transition cursor-pointer whitespace-nowrap"
+                      title="Open Line-Wise Excel / PDF Report"
+                    >
+                      <FileSpreadsheet size={14} />
+                      <span>Line Report</span>
+                    </button>
                   </>
                 ) : (
                   <>
@@ -1623,83 +1680,130 @@ export default function App() {
             </div>
           )}
         </div>
+        )}
 
-        {/* Navigation Tab Switcher */}
-        <nav className="-mx-3 px-3 sm:mx-0 sm:px-0 flex items-center gap-1.5 sm:gap-2 overflow-x-auto pb-2.5 sm:pb-3 border-b border-slate-300 scrollbar-none">
-          <button
-            className={`min-h-[40px] flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg font-bold text-xs sm:text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
-              !isUniversalSearchActive && activeTabName === '__LINE_WISE__'
-                ? 'bg-amber-600 text-white border-amber-700'
-                : 'bg-white text-slate-800 border-slate-300 hover:border-amber-500 hover:bg-amber-50/60'
-            }`}
-            onClick={() => {
-              setGlobalFilter('');
-              setActiveTabName('__LINE_WISE__');
-              setCurrentPage(1);
-            }}
-          >
-            <Factory size={15} />
-            <span>Line Wise (15)</span>
-          </button>
+        {/* Main Navigation Tabs (Core Modules + BR FABRIC UPDATE) */}
+        {(() => {
+          const brFabricTab = tabs.find((t) => isBrFabricUpdateTab(t.name));
+          const brFabricTabName = brFabricTab?.name || 'BR FABRIC UPDATE';
+          const buyerSheetTabs = tabs.filter((t) => !isBrFabricUpdateTab(t.name));
+          const isAllBuyersActive =
+            !isUniversalSearchActive &&
+            (activeTabName === '__ALL__' || buyerSheetTabs.some((t) => t.name === activeTabName));
+          const isBrFabricActive =
+            !isUniversalSearchActive && isBrFabricUpdateTab(activeTabName);
 
-          <button
-            className={`min-h-[40px] flex items-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg font-bold text-xs sm:text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
-              !isUniversalSearchActive && activeTabName === '__FABRIC_STORE__'
-                ? 'bg-emerald-700 text-white border-emerald-800'
-                : 'bg-white text-slate-800 border-slate-300 hover:border-emerald-600 hover:bg-emerald-50/60'
-            }`}
-            onClick={() => {
-              setGlobalFilter('');
-              setActiveTabName('__FABRIC_STORE__');
-              setCurrentPage(1);
-            }}
-          >
-            <Warehouse size={15} />
-            <span>Fabric Store</span>
-          </button>
+          return (
+            <nav className="bg-white p-2.5 sm:p-3 rounded-xl border border-slate-300">
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:flex lg:flex-wrap items-center gap-1.5 sm:gap-2">
+                <button
+                  className={`min-h-[42px] flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 rounded-lg font-bold text-xs sm:text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
+                    !isUniversalSearchActive && activeTabName === '__LINE_WISE__'
+                      ? 'bg-amber-600 text-white border-amber-700'
+                      : 'bg-slate-50 text-slate-800 border-slate-300 hover:border-amber-500 hover:bg-amber-50/70'
+                  }`}
+                  onClick={() => {
+                    setGlobalFilter('');
+                    setActiveTabName('__LINE_WISE__');
+                    setCurrentPage(1);
+                  }}
+                >
+                  <Factory size={15} className="shrink-0" />
+                  <span>Line Wise (15)</span>
+                </button>
 
-          <button
-            className={`min-h-[40px] flex items-center gap-1.5 px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg font-bold text-xs sm:text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
-              !isUniversalSearchActive && activeTabName === '__ALL__'
-                ? 'bg-slate-900 text-white border-slate-900'
-                : 'bg-white text-slate-800 border-slate-300 hover:border-slate-500 hover:bg-slate-50'
-            }`}
-            onClick={() => {
-              setGlobalFilter('');
-              setActiveTabName('__ALL__');
-              setCurrentPage(1);
-            }}
-          >
-            <Layers size={14} />
-            <span>All Buyers ({allMasterOrders.length})</span>
-          </button>
+                <button
+                  className={`min-h-[42px] flex items-center justify-center sm:justify-start gap-1.5 px-3 sm:px-4 py-2 rounded-lg font-bold text-xs sm:text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
+                    !isUniversalSearchActive && activeTabName === '__PLANNING__'
+                      ? 'bg-blue-800 text-white border-blue-900'
+                      : 'bg-blue-50/70 text-blue-950 border-blue-300 hover:border-blue-600 hover:bg-blue-100/70'
+                  }`}
+                  onClick={() => {
+                    setGlobalFilter('');
+                    setActiveTabName('__PLANNING__');
+                    setCurrentPage(1);
+                  }}
+                >
+                  <CalendarDays size={15} className="shrink-0" />
+                  <span>Sewing Planning</span>
+                </button>
 
-          {tabs.map(tab => (
-            <button
-              key={tab.name}
-              className={`min-h-[40px] px-3 sm:px-4 py-2 sm:py-2.5 rounded-lg font-bold text-xs sm:text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
-                !isUniversalSearchActive && activeTabName === tab.name
-                  ? 'bg-blue-700 text-white border-blue-800'
-                  : 'bg-white text-slate-800 border-slate-300 hover:border-blue-500 hover:bg-slate-50'
-              }`}
-              onClick={() => {
-                setGlobalFilter('');
-                setActiveTabName(tab.name);
-                setCurrentPage(1);
-                setColumnFilters({});
-              }}
-            >
-              {tab.name}
-              {tabsData[tab.name] && (
-                <span className="ml-1.5 text-[11px] sm:text-xs font-mono opacity-80">
-                  ({tabsData[tab.name].length})
-                </span>
-              )}
-            </button>
-          ))}
-        </nav>
+                <button
+                  className={`min-h-[42px] flex items-center justify-center sm:justify-start gap-1.5 px-3 sm:px-4 py-2 rounded-lg font-bold text-xs sm:text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
+                    isAllBuyersActive
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 text-slate-800 border-slate-300 hover:border-slate-500 hover:bg-slate-100'
+                  }`}
+                  onClick={() => {
+                    setGlobalFilter('');
+                    setActiveTabName('__ALL__');
+                    setCurrentPage(1);
+                    setColumnFilters({});
+                  }}
+                >
+                  <Layers size={14} className="shrink-0" />
+                  <span>All Buyers ({allMasterOrders.length})</span>
+                </button>
 
-        {/* RENDER CONTENT: FABRIC STORE, BR FABRIC UPDATE, LINE WISE UPDATE, OR STANDARD TABLE */}
+                <button
+                  className={`min-h-[42px] flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 rounded-lg font-bold text-xs sm:text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
+                    !isUniversalSearchActive && activeTabName === '__FABRIC_STORE__'
+                      ? 'bg-emerald-700 text-white border-emerald-800'
+                      : 'bg-slate-50 text-slate-800 border-slate-300 hover:border-emerald-600 hover:bg-emerald-50/70'
+                  }`}
+                  onClick={() => {
+                    setGlobalFilter('');
+                    setActiveTabName('__FABRIC_STORE__');
+                    setCurrentPage(1);
+                  }}
+                >
+                  <Warehouse size={15} className="shrink-0" />
+                  <span>Fabric Store</span>
+                </button>
+
+                <button
+                  className={`min-h-[42px] flex items-center justify-center sm:justify-start gap-1.5 px-3 sm:px-4 py-2 rounded-lg font-bold text-xs sm:text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
+                    isBrFabricActive
+                      ? 'bg-teal-700 text-white border-teal-800'
+                      : 'bg-teal-50/70 text-teal-950 border-teal-300 hover:border-teal-600 hover:bg-teal-100/70'
+                  }`}
+                  onClick={() => {
+                    setGlobalFilter('');
+                    setActiveTabName(brFabricTabName);
+                    setCurrentPage(1);
+                    setColumnFilters({});
+                  }}
+                >
+                  <span className="truncate">{brFabricTabName}</span>
+                  {tabsData[brFabricTabName] && (
+                    <span className="text-[11px] sm:text-xs font-mono opacity-80 shrink-0">
+                      ({tabsData[brFabricTabName].length})
+                    </span>
+                  )}
+                </button>
+
+                <button
+                  className={`min-h-[42px] flex items-center justify-center sm:justify-start gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 rounded-lg font-bold text-xs sm:text-sm transition whitespace-nowrap shrink-0 cursor-pointer border ${
+                    !isUniversalSearchActive && activeTabName === '__REPORTS__'
+                      ? 'bg-indigo-700 text-white border-indigo-800'
+                      : 'bg-slate-50 text-slate-800 border-slate-300 hover:border-indigo-500 hover:bg-indigo-50/70'
+                  }`}
+                  onClick={() => {
+                    setGlobalFilter('');
+                    setReportInitialMode('po');
+                    setActiveTabName('__REPORTS__');
+                    setCurrentPage(1);
+                  }}
+                >
+                  <FileSpreadsheet size={15} className="shrink-0" />
+                  <span>Reports (PO / Line)</span>
+                </button>
+              </div>
+            </nav>
+          );
+        })()}
+
+        {/* RENDER CONTENT: FABRIC STORE, SEWING PLANNING, REPORTS, BR FABRIC UPDATE, LINE WISE UPDATE, OR STANDARD TABLE */}
         {activeTabName === '__FABRIC_STORE__' && !isUniversalSearchActive ? (
           <FabricStoreTab
             allMasterOrders={allMasterOrders}
@@ -1711,6 +1815,26 @@ export default function App() {
               syncRackUrlParam(clean);
               setPublicRackCode(clean);
             }}
+          />
+        ) : activeTabName === '__PLANNING__' && !isUniversalSearchActive ? (
+          <SewingPlanningTab
+            isAuthorized={isAuthorized}
+            onRequestAuth={() => {
+              setPendingLineToManage(null);
+              setAuthError(null);
+              setShowAuthModal(true);
+            }}
+            onLockAuth={handleLogout}
+          />
+        ) : activeTabName === '__REPORTS__' && !isUniversalSearchActive ? (
+          <ReportGeneratorTab
+            allMasterOrders={allMasterOrders}
+            brFabricRows={brFabricUpdateRows}
+            lineAllocations={lineAllocations}
+            lineNames={ALL_LINE_NAMES}
+            getOrderFromKey={getOrderFromKey}
+            checkOrderReadiness={checkOrderReadiness}
+            initialMode={reportInitialMode}
           />
         ) : isBrFabricUpdateTab(activeTabName) && !isUniversalSearchActive ? (
           <BrFabricUpdateView
@@ -2293,6 +2417,59 @@ export default function App() {
       ) : (
         /* STANDARD TABLE DASHBOARD (FOR ALL BUYERS & INDIVIDUAL BUYER TABS) */
         <>
+          {/* Buyer Sheet Sub-Tabs Inside All Buyers */}
+          {!isUniversalSearchActive && (
+            <div className="bg-white p-2.5 sm:p-3.5 rounded-xl border border-slate-300 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-3">
+              <div className="flex items-center gap-1.5 text-[11px] sm:text-xs font-extrabold uppercase tracking-wider text-slate-600 shrink-0">
+                <Layers size={14} className="text-blue-700" />
+                <span>Buyer Sheet:</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                <button
+                  onClick={() => {
+                    setActiveTabName('__ALL__');
+                    setCurrentPage(1);
+                    setColumnFilters({});
+                  }}
+                  className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold border transition whitespace-nowrap shrink-0 cursor-pointer ${
+                    activeTabName === '__ALL__'
+                      ? 'bg-slate-900 text-white border-slate-900'
+                      : 'bg-slate-50 text-slate-800 border-slate-300 hover:bg-slate-100'
+                  }`}
+                >
+                  All Combined ({allMasterOrders.length})
+                </button>
+                {tabs
+                  .filter((t) => !isBrFabricUpdateTab(t.name))
+                  .map((tab) => {
+                    const isActive = activeTabName === tab.name;
+                    return (
+                      <button
+                        key={tab.name}
+                        onClick={() => {
+                          setActiveTabName(tab.name);
+                          setCurrentPage(1);
+                          setColumnFilters({});
+                        }}
+                        className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-bold border transition whitespace-nowrap shrink-0 cursor-pointer ${
+                          isActive
+                            ? 'bg-blue-700 text-white border-blue-800'
+                            : 'bg-white text-slate-800 border-slate-300 hover:border-blue-500 hover:bg-slate-50'
+                        }`}
+                      >
+                        {tab.name}
+                        {tabsData[tab.name] && (
+                          <span className="ml-1.5 text-[11px] font-mono opacity-80">
+                            ({tabsData[tab.name].length})
+                          </span>
+                        )}
+                      </button>
+                    );
+                  })}
+              </div>
+            </div>
+          )}
+
           {isColumnPanelOpen && (
             <div className="bg-white p-5 rounded-xl border border-slate-300 transition-all">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-slate-200 gap-2 mb-4">

@@ -504,6 +504,135 @@
         }
       },
       "required": ["action", "module", "details", "actorUsername", "actorRole", "createdAt"]
+    },
+    "SewingPlan": {
+      "title": "SewingPlan",
+      "description": "Daily Line Wise Sewing Planning board document containing line follow-up metadata and planned PO rows",
+      "type": "object",
+      "properties": {
+        "planTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "planLastUpdate": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "qcPassUpdate": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "sourceName": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "linesMeta": {
+          "type": "object",
+          "description": "Map of line numbers (1-15) to sewing and cutting follow-up leads"
+        },
+        "rows": {
+          "type": "array",
+          "description": "Ordered array of planned PO schedule rows (max 1000 rows)"
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedBy": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["planTitle", "linesMeta", "rows", "updatedAt", "updatedBy"]
+    },
+    "PushSubscription": {
+      "title": "PushSubscription",
+      "description": "Web Push browser subscription registered by a user device",
+      "type": "object",
+      "properties": {
+        "endpoint": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 2048
+        },
+        "p256dh": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 512
+        },
+        "auth": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 256
+        },
+        "roleTag": {
+          "type": "string",
+          "enum": ["all", "line_incharge", "fabric_store", "planners"]
+        },
+        "userLabel": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "updatedAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["endpoint", "p256dh", "auth", "roleTag", "userLabel", "isActive", "createdAt", "updatedAt"]
+    },
+    "AdminNotification": {
+      "title": "AdminNotification",
+      "description": "Custom broadcast message sent by Admin to team devices and in-app feed",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "body": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "priority": {
+          "type": "string",
+          "enum": ["normal", "important", "urgent"]
+        },
+        "targetAudience": {
+          "type": "string",
+          "enum": ["all", "line_incharge", "fabric_store", "planners"]
+        },
+        "targetTab": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "deliveredPushCount": {
+          "type": "number"
+        },
+        "failedPushCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "maxLength": 64
+        }
+      },
+      "required": ["title", "body", "priority", "targetAudience", "senderName", "deliveredPushCount", "createdAt"]
     }
   },
   "firestore": {
@@ -538,6 +667,18 @@
     "/fabric_audit_logs/{logId}": {
       "schema": "FabricAuditLog",
       "description": "Audit logs for Fabric Store actions"
+    },
+    "/sewing_plans/{planId}": {
+      "schema": "SewingPlan",
+      "description": "Daily Line Wise Sewing Planning schedules and QC Pass updates"
+    },
+    "/push_subscriptions/{subId}": {
+      "schema": "PushSubscription",
+      "description": "Registered user device push subscriptions"
+    },
+    "/admin_notifications/{notifId}": {
+      "schema": "AdminNotification",
+      "description": "Broadcast notifications sent by Admin"
     }
   }
 }

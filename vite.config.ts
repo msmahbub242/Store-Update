@@ -13,6 +13,7 @@ export default defineConfig(() => {
         registerType: 'autoUpdate',
         includeAssets: [
           'manifest.json',
+          'sw-push.js',
           'apple-touch-icon.png',
           'pwa-192x192.png',
           'pwa-512x512.png',
@@ -21,6 +22,7 @@ export default defineConfig(() => {
         ],
         manifest: false,
         workbox: {
+          importScripts: ['/sw-push.js'],
           clientsClaim: true,
           skipWaiting: true,
           cleanupOutdatedCaches: true,

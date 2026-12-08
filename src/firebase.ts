@@ -1159,3 +1159,239 @@ export async function deleteFabricDelivery(deliveryId: string): Promise<void> {
     handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
+
+// ============================================================================
+// DAILY LINE WISE SEWING PLANNING FIRESTORE SYNC
+// ============================================================================
+
+const SEWING_PLANS_COLLECTION = 'sewing_plans';
+const SEWING_PLAN_DOC_ID = 'current';
+
+export interface StoredSewingPlan {
+  planTitle: string;
+  planLastUpdate: string;
+  qcPassUpdate: string;
+  sourceName: string;
+  linesMeta: Record<string, { lineNo: number; lineLabel: string; sewingFollowUp: string; cuttingFollowUp: string }>;
+  rows: unknown[];
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export async function saveSewingPlanToFirestore(
+  plan: Omit<StoredSewingPlan, 'updatedAt' | 'updatedBy'>,
+  updatedBy = 'planner'
+): Promise<void> {
+  const path = `${SEWING_PLANS_COLLECTION}/${SEWING_PLAN_DOC_ID}`;
+  const now = new Date().toISOString();
+  try {
+    const safeLinesMeta: StoredSewingPlan['linesMeta'] = {};
+    Object.entries(plan.linesMeta || {})
+      .slice(0, 30)
+      .forEach(([k, v]) => {
+        safeLinesMeta[cleanStr(k, 16)] = {
+          lineNo: Number(v.lineNo) || 0,
+          lineLabel: cleanStr(v.lineLabel, 32),
+          sewingFollowUp: cleanStr(v.sewingFollowUp, 80),
+          cuttingFollowUp: cleanStr(v.cuttingFollowUp, 80),
+        };
+      });
+
+    const payload: StoredSewingPlan = {
+      planTitle: cleanStr(plan.planTitle || 'Daily Line Wise Sewing Planning', 160),
+      planLastUpdate: cleanStr(plan.planLastUpdate || '', 80),
+      qcPassUpdate: cleanStr(plan.qcPassUpdate || '', 80),
+      sourceName: cleanStr(plan.sourceName || 'Uploaded Sheet', 160),
+      linesMeta: safeLinesMeta,
+      rows: Array.isArray(plan.rows) ? plan.rows.slice(0, 1000) : [],
+      updatedAt: now,
+      updatedBy: cleanStr(updatedBy || 'planner', 64),
+    };
+
+    await setDoc(doc(db, SEWING_PLANS_COLLECTION, SEWING_PLAN_DOC_ID), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeToSewingPlan(
+  onUpdate: (plan: StoredSewingPlan | null) => void,
+  onError?: (error: Error) => void
+) {
+  const path = `${SEWING_PLANS_COLLECTION}/${SEWING_PLAN_DOC_ID}`;
+  const docRef = doc(db, SEWING_PLANS_COLLECTION, SEWING_PLAN_DOC_ID);
+  return onSnapshot(
+    docRef,
+    (snap) => {
+      if (snap.exists()) {
+        onUpdate(snap.data() as StoredSewingPlan);
+      } else {
+        onUpdate(null);
+      }
+    },
+    (err) => {
+      console.warn('Firestore snapshot error for sewing plan:', err);
+      if (onError) onError(err);
+      else handleFirestoreError(err, OperationType.GET, path);
+    }
+  );
+}
+
+// ============================================================================
+// PUSH NOTIFICATIONS & ADMIN BROADCAST MESSAGES FIRESTORE LAYER
+// ============================================================================
+
+export type PushAudienceTag = 'all' | 'line_incharge' | 'fabric_store' | 'planners';
+export type NotificationPriority = 'normal' | 'important' | 'urgent';
+
+export interface PushSubscriptionRecord {
+  id: string;
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  roleTag: PushAudienceTag;
+  userLabel: string;
+  isActive: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AdminNotificationRecord {
+  id: string;
+  title: string;
+  body: string;
+  priority: NotificationPriority;
+  targetAudience: PushAudienceTag;
+  targetTab?: string;
+  senderName: string;
+  deliveredPushCount: number;
+  failedPushCount?: number;
+  createdAt: string;
+}
+
+export async function makeSubscriptionDocId(endpoint: string): Promise<string> {
+  if (typeof crypto !== 'undefined' && crypto.subtle) {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint));
+    const hex = Array.from(new Uint8Array(buf))
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join('')
+      .slice(0, 28);
+    return `sub_${hex}`;
+  }
+  let h = 0;
+  for (let i = 0; i < endpoint.length; i++) {
+    h = (Math.imul(31, h) + endpoint.charCodeAt(i)) | 0;
+  }
+  return `sub_${Math.abs(h)}`;
+}
+
+export async function savePushSubscriptionToFirestore(input: {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  roleTag: PushAudienceTag;
+  userLabel: string;
+}): Promise<string> {
+  const id = await makeSubscriptionDocId(input.endpoint);
+  const path = `push_subscriptions/${id}`;
+  const now = new Date().toISOString();
+  try {
+    const ref = doc(db, 'push_subscriptions', id);
+    const existing = await getDoc(ref);
+    const createdAt = existing.exists()
+      ? String(existing.data()?.createdAt || now).slice(0, 64)
+      : now;
+    await setDoc(ref, {
+      endpoint: cleanStr(input.endpoint, 2048),
+      p256dh: cleanStr(input.p256dh, 512),
+      auth: cleanStr(input.auth, 256),
+      roleTag: (['all', 'line_incharge', 'fabric_store', 'planners'] as const).includes(input.roleTag)
+        ? input.roleTag
+        : 'all',
+      userLabel: cleanStr(input.userLabel || 'Team Member', 80),
+      isActive: true,
+      createdAt,
+      updatedAt: now,
+    });
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function removePushSubscriptionFromFirestore(endpoint: string): Promise<void> {
+  const id = await makeSubscriptionDocId(endpoint);
+  const path = `push_subscriptions/${id}`;
+  try {
+    await deleteDoc(doc(db, 'push_subscriptions', id));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function createAdminNotificationRecord(
+  input: Omit<AdminNotificationRecord, 'id' | 'createdAt'>
+): Promise<string> {
+  const id = makeDocId('notif');
+  const path = `admin_notifications/${id}`;
+  const now = new Date().toISOString();
+  try {
+    const payload: Record<string, unknown> = {
+      title: cleanStr(input.title, 120),
+      body: cleanStr(input.body, 500),
+      priority: (['normal', 'important', 'urgent'] as const).includes(input.priority)
+        ? input.priority
+        : 'normal',
+      targetAudience: (['all', 'line_incharge', 'fabric_store', 'planners'] as const).includes(
+        input.targetAudience
+      )
+        ? input.targetAudience
+        : 'all',
+      senderName: cleanStr(input.senderName || 'Admin', 64),
+      deliveredPushCount: Math.max(0, Math.min(100000, Math.round(input.deliveredPushCount || 0))),
+      failedPushCount: Math.max(0, Math.min(100000, Math.round(input.failedPushCount || 0))),
+      createdAt: now,
+    };
+    if (input.targetTab) {
+      payload.targetTab = cleanStr(input.targetTab, 40);
+    }
+    await setDoc(doc(db, 'admin_notifications', id), payload);
+    return id;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteAdminNotificationRecord(notifId: string): Promise<void> {
+  const path = `admin_notifications/${notifId}`;
+  try {
+    await deleteDoc(doc(db, 'admin_notifications', notifId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export function subscribeToAdminNotifications(
+  onUpdate: (items: AdminNotificationRecord[]) => void,
+  onError?: (error: Error) => void
+) {
+  const path = 'admin_notifications';
+  const q = query(collection(db, path), orderBy('createdAt', 'desc'), limit(40));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<AdminNotificationRecord, 'id'>),
+      }));
+      onUpdate(list);
+    },
+    (err) => {
+      console.warn('Firestore snapshot error for admin notifications:', err);
+      if (onError) onError(err);
+      else handleFirestoreError(err, OperationType.LIST, path);
+    }
+  );
+}
+
+

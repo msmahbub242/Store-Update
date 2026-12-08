@@ -274,5 +274,91 @@ service cloud.firestore {
       allow list: if true;
       allow create: if isValidId(logId) && isValidFabricAuditLog(incoming());
     }
+
+    // Daily Line Wise Sewing Planning
+    function isValidSewingPlan(data) {
+      return data.keys().hasAll(['planTitle', 'linesMeta', 'rows', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly([
+          'planTitle', 'planLastUpdate', 'qcPassUpdate', 'sourceName',
+          'linesMeta', 'rows', 'updatedAt', 'updatedBy'
+        ]) &&
+        isStrLen(data.planTitle, 1, 160) &&
+        isOptStr(data, 'planLastUpdate', 80) &&
+        isOptStr(data, 'qcPassUpdate', 80) &&
+        isOptStr(data, 'sourceName', 160) &&
+        data.linesMeta is map &&
+        data.linesMeta.size() <= 30 &&
+        data.rows is list &&
+        data.rows.size() <= 1000 &&
+        (data.rows.size() == 0 || data.rows[0] is map) &&
+        isStrLen(data.updatedAt, 4, 64) &&
+        isStrLen(data.updatedBy, 1, 64);
+    }
+
+    match /sewing_plans/{planId} {
+      allow get: if isValidId(planId);
+      allow list: if true;
+      allow create: if isValidId(planId) && isValidSewingPlan(incoming());
+      allow update: if isValidId(planId) && isValidSewingPlan(incoming());
+    }
+
+    // Web Push Device Subscriptions
+    function isValidPushSubscription(data) {
+      return data.keys().hasAll([
+          'endpoint', 'p256dh', 'auth', 'roleTag', 'userLabel',
+          'isActive', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'endpoint', 'p256dh', 'auth', 'roleTag', 'userLabel',
+          'isActive', 'createdAt', 'updatedAt'
+        ]) &&
+        isStrLen(data.endpoint, 16, 2048) &&
+        data.endpoint.matches('^https://.*') &&
+        isStrLen(data.p256dh, 16, 512) &&
+        isStrLen(data.auth, 8, 256) &&
+        data.roleTag in ['all', 'line_incharge', 'fabric_store', 'planners'] &&
+        isStrLen(data.userLabel, 1, 80) &&
+        data.isActive is bool &&
+        isStrLen(data.createdAt, 4, 64) &&
+        isStrLen(data.updatedAt, 4, 64);
+    }
+
+    match /push_subscriptions/{subId} {
+      allow get: if isValidId(subId);
+      allow list: if true;
+      allow create: if isValidId(subId) && isValidPushSubscription(incoming());
+      allow update: if isValidId(subId) &&
+        isValidPushSubscription(incoming()) &&
+        incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(subId);
+    }
+
+    // Admin Custom Push Broadcast Messages
+    function isValidAdminNotification(data) {
+      return data.keys().hasAll([
+          'title', 'body', 'priority', 'targetAudience',
+          'senderName', 'deliveredPushCount', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'title', 'body', 'priority', 'targetAudience', 'targetTab',
+          'senderName', 'deliveredPushCount', 'failedPushCount', 'createdAt'
+        ]) &&
+        isStrLen(data.title, 1, 120) &&
+        isStrLen(data.body, 1, 500) &&
+        data.priority in ['normal', 'important', 'urgent'] &&
+        data.targetAudience in ['all', 'line_incharge', 'fabric_store', 'planners'] &&
+        isOptStr(data, 'targetTab', 40) &&
+        isStrLen(data.senderName, 1, 64) &&
+        data.deliveredPushCount is number && data.deliveredPushCount >= 0 && data.deliveredPushCount <= 100000 &&
+        isOptNum(data, 'failedPushCount', 0, 100000) &&
+        isStrLen(data.createdAt, 4, 64);
+    }
+
+    match /admin_notifications/{notifId} {
+      allow get: if isValidId(notifId);
+      allow list: if true;
+      allow create: if isValidId(notifId) && isValidAdminNotification(incoming());
+      allow delete: if isValidId(notifId);
+    }
   }
 }

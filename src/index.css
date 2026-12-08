@@ -41,11 +41,14 @@
   #rack-qr-print-area,
   #rack-qr-print-area *,
   #supply-slip-print-area,
-  #supply-slip-print-area * {
+  #supply-slip-print-area *,
+  #report-print-area,
+  #report-print-area * {
     visibility: visible !important;
   }
   #rack-qr-print-area,
-  #supply-slip-print-area {
+  #supply-slip-print-area,
+  #report-print-area {
     position: absolute !important;
     left: 0 !important;
     top: 0 !important;
