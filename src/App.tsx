@@ -2061,7 +2061,7 @@ export default function App() {
                   : fullQueue;
 
                 const isLineExpanded = Boolean(expandedLineCards[lineName]) || Boolean(q);
-                const visibleQueue = isLineExpanded ? filteredQueue : filteredQueue.slice(0, 6);
+                const visibleQueue = isLineExpanded ? filteredQueue : filteredQueue.slice(0, 5);
                 const hiddenCount = Math.max(0, filteredQueue.length - visibleQueue.length);
 
                 const runningCount = fullQueue.filter(item => item.isRunning).length;
@@ -2439,7 +2439,7 @@ export default function App() {
                             );
                           })}
 
-                          {!q && filteredQueue.length > 6 && (
+                          {!q && filteredQueue.length > 5 && (
                             <button
                               type="button"
                               onClick={() =>
@@ -2453,12 +2453,12 @@ export default function App() {
                               {isLineExpanded ? (
                                 <>
                                   <ChevronUp size={14} />
-                                  <span>Show Top 6 POs</span>
+                                  <span>Show Top 5 POs</span>
                                 </>
                               ) : (
                                 <>
                                   <ChevronDown size={14} />
-                                  <span>Show All {filteredQueue.length} POs (+{hiddenCount} more queued)</span>
+                                  <span>More (+{hiddenCount} POs · Show All {filteredQueue.length})</span>
                                 </>
                               )}
                             </button>
@@ -2535,8 +2535,12 @@ export default function App() {
                       }
 
                       const runningCount = queue.filter((item) => item.isRunning).length;
+                      const isLineExpanded = Boolean(expandedLineCards[lineName]) || Boolean(q);
+                      const visibleTableQueue = isLineExpanded ? queue : queue.slice(0, 5);
+                      const hiddenTableCount = Math.max(0, queue.length - visibleTableQueue.length);
+                      const hasMoreToggle = !q && queue.length > 5;
 
-                      return queue.map((item, oIdx) => {
+                      const rows = visibleTableQueue.map((item, oIdx) => {
                         const { planRow, matchedOrder, readiness, isRunning, statusCategory, statusLabel, serialNo, isSharedLine } = item;
                         return (
                           <tr
@@ -2545,7 +2549,7 @@ export default function App() {
                           >
                             {oIdx === 0 && (
                               <td
-                                rowSpan={queue.length}
+                                rowSpan={visibleTableQueue.length + (hasMoreToggle ? 1 : 0)}
                                 className="p-3.5 font-extrabold text-slate-900 border border-slate-300 bg-slate-50 align-top"
                               >
                                 <div className="sticky top-2">
@@ -2637,6 +2641,39 @@ export default function App() {
                           </tr>
                         );
                       });
+
+                      if (hasMoreToggle) {
+                        rows.push(
+                          <tr key={`${lineName}_more_toggle`} className="bg-slate-50/80">
+                            <td colSpan={12} className="p-2 border border-slate-300">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setExpandedLineCards((prev) => ({
+                                    ...prev,
+                                    [lineName]: !prev[lineName],
+                                  }))
+                                }
+                                className="w-full py-1.5 px-3 rounded-md border border-slate-300 bg-white hover:bg-slate-100 text-xs font-extrabold text-slate-800 flex items-center justify-center gap-1.5 cursor-pointer transition"
+                              >
+                                {isLineExpanded ? (
+                                  <>
+                                    <ChevronUp size={14} />
+                                    <span>Show Top 5 POs</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <ChevronDown size={14} />
+                                    <span>More (+{hiddenTableCount} POs · Show All {queue.length})</span>
+                                  </>
+                                )}
+                              </button>
+                            </td>
+                          </tr>
+                        );
+                      }
+
+                      return rows;
                     })}
                   </tbody>
                 </table>
