@@ -1,6 +1,12 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  Check,
+  Columns3,
+  Download,
+  FileSpreadsheet,
+  FileText,
   Filter,
+  Image as ImageIcon,
   Layers,
   LayoutGrid,
   Package,
@@ -9,6 +15,14 @@ import {
   Table as TableIcon,
   X,
 } from 'lucide-react';
+import {
+  BR_FABRIC_COLUMNS,
+  BrFabricColumnKey,
+  BrFabricExportMode,
+  exportBrFabricExcel,
+  exportBrFabricJpeg,
+  exportBrFabricPdf,
+} from '../utils/brFabricExport';
 
 export interface BrFabricUpdateRow {
   _tabSource: string;
@@ -258,6 +272,29 @@ const getColorTheme = (colorName: string, index: number): ColorTheme => {
 const fmtKg = (n: number) =>
   n.toLocaleString(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 });
 
+const EXPORT_COLS_STORAGE_KEY = 'felix_br_fabric_export_cols_v1';
+const ALL_COLUMN_KEYS: BrFabricColumnKey[] = BR_FABRIC_COLUMNS.map((c) => c.key);
+const STORE_FOCUS_COLUMNS: BrFabricColumnKey[] = [
+  'color',
+  'size',
+  'dia',
+  'totalReq',
+  'storeRcvd',
+  'rcvdBal',
+  'cuttingSupply',
+  'storeInHand',
+  'reqSupBal',
+];
+const COMPACT_REQ_COLUMNS: BrFabricColumnKey[] = [
+  'color',
+  'size',
+  'dia',
+  'totalReq',
+  'storeRcvd',
+  'rcvdBal',
+  'remarks',
+];
+
 export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
   rows,
   globalFilter,
@@ -272,6 +309,39 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
   const [selectedSize, setSelectedSize] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
   const [viewMode, setViewMode] = useState<'summary' | 'grouped' | 'flat'>('grouped');
+
+  // Report export modal & column selection state
+  const [showExportModal, setShowExportModal] = useState(false);
+  const [exportScope, setExportScope] = useState<BrFabricExportMode>('grouped');
+  const [customReportTitle, setCustomReportTitle] = useState('');
+  const [selectedExportCols, setSelectedExportCols] = useState<BrFabricColumnKey[]>(() => {
+    try {
+      const saved = localStorage.getItem(EXPORT_COLS_STORAGE_KEY);
+      if (saved) {
+        const parsed = JSON.parse(saved) as BrFabricColumnKey[];
+        if (Array.isArray(parsed) && parsed.length > 0) {
+          const valid = parsed.filter((k) => ALL_COLUMN_KEYS.includes(k));
+          if (valid.length > 0) return valid;
+        }
+      }
+    } catch {
+      // ignore storage failure
+    }
+    return ALL_COLUMN_KEYS;
+  });
+  const [exportFeedback, setExportFeedback] = useState<{
+    type: 'success' | 'error';
+    text: string;
+  } | null>(null);
+  const [isExporting, setIsExporting] = useState<null | 'pdf' | 'excel' | 'jpeg'>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(EXPORT_COLS_STORAGE_KEY, JSON.stringify(selectedExportCols));
+    } catch {
+      // ignore storage failure
+    }
+  }, [selectedExportCols]);
 
   const effectiveQuery = (globalFilter || localSearch).trim().toLowerCase();
 
@@ -708,13 +778,211 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
     }
     return (
       <td
-        className={`px-3.5 py-3 ${
-          isTotal ? 'text-[15px]' : 'text-sm'
-        } font-mono tabular-nums text-center border border-slate-300 whitespace-nowrap ${toneClass}`}
+        className={`px-1 xl:px-2 2xl:px-3 py-2 xl:py-2.5 ${
+          isTotal ? 'text-xs xl:text-sm font-extrabold' : 'text-[11px] xl:text-xs 2xl:text-sm'
+        } font-mono tabular-nums text-center border border-slate-300 break-words ${toneClass}`}
       >
         {valStr || '-'}
       </td>
     );
+  };
+
+  const renderMobileMetricGrid = (metrics: {
+    fileReq: string;
+    fileReqNum?: number;
+    overCon: string;
+    overConNum?: number;
+    addRep: string;
+    addRepNum?: number;
+    totalReq: string;
+    totalReqNum?: number;
+    storeRcvd: string;
+    storeRcvdNum?: number;
+    rcvdBal: string;
+    rcvdBalNum?: number;
+    cutSup: string;
+    cutSupNum?: number;
+    inHand: string;
+    inHandNum?: number;
+    reqSupBal: string;
+    reqSupBalNum?: number;
+  }) => {
+    const items = [
+      { label: 'File Req', val: metrics.fileReq || '-', num: metrics.fileReqNum ?? 0, tone: 'bg-slate-50 text-slate-900 border-slate-200' },
+      { label: 'Over Con', val: metrics.overCon || '-', num: metrics.overConNum ?? 0, tone: 'bg-slate-50 text-slate-900 border-slate-200' },
+      {
+        label: 'Add/Rep',
+        val: metrics.addRep || '-',
+        num: metrics.addRepNum ?? 0,
+        tone:
+          (metrics.addRepNum ?? 0) < 0
+            ? 'bg-rose-50 text-rose-900 border-rose-200'
+            : (metrics.addRepNum ?? 0) > 0
+              ? 'bg-amber-50 text-amber-950 border-amber-200'
+              : 'bg-slate-50 text-slate-700 border-slate-200',
+      },
+      {
+        label: 'Total Req',
+        val: metrics.totalReq || '-',
+        num: metrics.totalReqNum ?? 0,
+        tone: (metrics.totalReqNum ?? 0) > 0 ? 'bg-blue-50 text-blue-950 border-blue-200' : 'bg-slate-50 text-slate-700 border-slate-200',
+      },
+      {
+        label: 'Store Rcvd',
+        val: metrics.storeRcvd || '-',
+        num: metrics.storeRcvdNum ?? 0,
+        tone: (metrics.storeRcvdNum ?? 0) > 0 ? 'bg-emerald-50 text-emerald-950 border-emerald-200' : 'bg-slate-50 text-slate-700 border-slate-200',
+      },
+      {
+        label: 'Rcvd Bal',
+        val: metrics.rcvdBal || '-',
+        num: metrics.rcvdBalNum ?? 0,
+        tone:
+          (metrics.rcvdBalNum ?? 0) < 0
+            ? 'bg-rose-100 text-rose-900 border-rose-300'
+            : (metrics.rcvdBalNum ?? 0) > 0
+              ? 'bg-amber-50 text-amber-950 border-amber-200'
+              : 'bg-slate-50 text-slate-700 border-slate-200',
+      },
+      { label: 'Cut Supply', val: metrics.cutSup || '-', num: metrics.cutSupNum ?? 0, tone: 'bg-slate-50 text-slate-900 border-slate-200' },
+      {
+        label: 'In Hand',
+        val: metrics.inHand || '-',
+        num: metrics.inHandNum ?? 0,
+        tone: (metrics.inHandNum ?? 0) > 0 ? 'bg-indigo-50 text-indigo-950 border-indigo-200' : 'bg-slate-50 text-slate-700 border-slate-200',
+      },
+      {
+        label: 'Req-Sup Bal',
+        val: metrics.reqSupBal || '-',
+        num: metrics.reqSupBalNum ?? 0,
+        tone:
+          (metrics.reqSupBalNum ?? 0) < 0
+            ? 'bg-rose-100 text-rose-900 border-rose-300'
+            : (metrics.reqSupBalNum ?? 0) > 0
+              ? 'bg-amber-50 text-amber-950 border-amber-200'
+              : 'bg-slate-50 text-slate-700 border-slate-200',
+      },
+    ];
+
+    return (
+      <div className="grid grid-cols-3 gap-1.5">
+        {items.map((it) => (
+          <div
+            key={it.label}
+            className={`px-2 py-1.5 rounded-lg border text-center min-w-0 ${it.tone}`}
+          >
+            <span className="block text-[9px] font-extrabold uppercase tracking-wider opacity-75 truncate">
+              {it.label}
+            </span>
+            <span className="block text-xs font-mono font-extrabold tabular-nums truncate mt-0.5">
+              {it.val}
+            </span>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
+  const activeFilterSummary = useMemo(() => {
+    const parts: string[] = [];
+    if (selectedFileNo !== 'ALL') parts.push(`File: ${selectedFileNo}`);
+    if (selectedPo !== 'ALL') parts.push(`PO: ${selectedPo}`);
+    if (selectedStyle !== 'ALL') parts.push(`Style: ${selectedStyle}`);
+    if (selectedColor !== 'ALL') parts.push(`Color: ${selectedColor}`);
+    if (selectedSize !== 'ALL') parts.push(`Size: ${selectedSize}`);
+    if (statusFilter !== 'ALL') parts.push(`Status: ${statusFilter}`);
+    if (effectiveQuery) parts.push(`Search: "${effectiveQuery}"`);
+    return parts.length > 0 ? parts.join(' | ') : 'All Files, POs & Colors';
+  }, [
+    selectedFileNo,
+    selectedPo,
+    selectedStyle,
+    selectedColor,
+    selectedSize,
+    statusFilter,
+    effectiveQuery,
+  ]);
+
+  const defaultExportTitle = useMemo(() => {
+    const scopeLabel =
+      exportScope === 'summary'
+        ? 'Color_Summary'
+        : exportScope === 'grouped'
+          ? 'Color_Sections'
+          : 'Sheet_Table';
+    const poPart = selectedPo !== 'ALL' ? `_PO_${selectedPo}` : '';
+    const colorPart = selectedColor !== 'ALL' ? `_${selectedColor}` : '';
+    return `BR_Fabric_${scopeLabel}${poPart}${colorPart}`;
+  }, [exportScope, selectedPo, selectedColor]);
+
+  const openExportModal = () => {
+    setExportScope(viewMode);
+    setCustomReportTitle('');
+    setExportFeedback(null);
+    setShowExportModal(true);
+  };
+
+  const toggleExportColumn = (key: BrFabricColumnKey) => {
+    setSelectedExportCols((prev) =>
+      prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
+    );
+  };
+
+  const handleRunExport = (format: 'pdf' | 'excel' | 'jpeg') => {
+    if (selectedExportCols.length === 0) {
+      setExportFeedback({ type: 'error', text: 'Please select at least 1 column to export.' });
+      return;
+    }
+    if (filteredRows.length === 0) {
+      setExportFeedback({ type: 'error', text: 'No matching fabric rows available to export.' });
+      return;
+    }
+
+    setExportFeedback(null);
+    setIsExporting(format);
+    try {
+      const payload = {
+        mode: exportScope,
+        reportTitle: (customReportTitle || defaultExportTitle).trim(),
+        filterSummary: activeFilterSummary,
+        selectedColumns: selectedExportCols,
+        generatedAt: new Date(),
+        totals,
+        colorSummaries,
+        blocks,
+        flatRows: filteredRows,
+      };
+
+      if (format === 'excel') {
+        const res = exportBrFabricExcel(payload);
+        setExportFeedback({
+          type: 'success',
+          text: `Excel (.xlsx) downloaded — ${res.rowCount} rows exported.`,
+        });
+      } else if (format === 'pdf') {
+        const res = exportBrFabricPdf(payload);
+        setExportFeedback({
+          type: 'success',
+          text: `PDF (.pdf) downloaded — ${res.rowCount} rows exported.`,
+        });
+      } else {
+        const res = exportBrFabricJpeg(payload);
+        setExportFeedback({
+          type: 'success',
+          text:
+            res.pageCount > 1
+              ? `Downloaded ${res.pageCount} JPEG image parts (${res.rowCount} rows).`
+              : `JPEG (.jpg) downloaded — ${res.rowCount} rows exported.`,
+        });
+      }
+    } catch (err) {
+      setExportFeedback({
+        type: 'error',
+        text: err instanceof Error ? err.message : 'Failed to export report.',
+      });
+    } finally {
+      setIsExporting(null);
+    }
   };
 
   if (isLoading && rows.length === 0) {
@@ -825,34 +1093,44 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
             )}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
             <div className="w-full sm:w-auto grid grid-cols-2 sm:flex items-center bg-slate-100 p-1 rounded-lg border border-slate-300">
               <button
                 onClick={() => setViewMode('grouped')}
-                className={`min-h-[36px] px-3 py-1.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`min-h-[36px] px-2 sm:px-3 py-1.5 rounded-md text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                   viewMode === 'grouped' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:text-slate-900'
                 }`}
               >
                 <LayoutGrid size={14} className="shrink-0" />
-                <span>Color Sections ({totals.colorCount})</span>
+                <span className="truncate">Color Sections ({totals.colorCount})</span>
               </button>
               <button
                 onClick={() => setViewMode('flat')}
-                className={`min-h-[36px] px-3 py-1.5 rounded-md text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer whitespace-nowrap shrink-0 ${
+                className={`min-h-[36px] px-2 sm:px-3 py-1.5 rounded-md text-[11px] sm:text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                   viewMode === 'flat' ? 'bg-slate-900 text-white' : 'text-slate-700 hover:text-slate-900'
                 }`}
               >
                 <TableIcon size={14} className="shrink-0" />
-                <span>Sheet Table ({filteredRows.length})</span>
+                <span className="truncate">Sheet Table ({filteredRows.length})</span>
               </button>
             </div>
+
+            <button
+              onClick={openExportModal}
+              disabled={filteredRows.length === 0}
+              className="w-full sm:w-auto min-h-[42px] px-3.5 py-2 rounded-lg bg-teal-700 hover:bg-teal-800 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-1.5 transition cursor-pointer shrink-0"
+              title="Generate PDF, Excel or JPEG report with column selection"
+            >
+              <Download size={14} className="shrink-0" />
+              <span>Export Report (PDF / Excel / JPEG)</span>
+            </button>
           </div>
         </div>
 
         {/* Filtering System Under Search Box */}
         <div className="pt-2.5 sm:pt-3 border-t border-slate-200 space-y-2.5 sm:space-y-3">
-          {/* Color Quick-Filter Strip + Combined All-Files Color Summary Tab */}
-          <div className="flex flex-nowrap overflow-x-auto scrollbar-none pb-0.5 sm:pb-0 sm:flex-wrap items-center gap-1.5 sm:gap-2">
+          {/* Color Quick-Filter Strip + Combined All-Files Color Summary Tab (wraps cleanly on all devices, no bottom slider) */}
+          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
             <span className="inline-flex items-center gap-1.5 text-[11px] sm:text-xs font-extrabold uppercase tracking-wider text-slate-600 mr-1 whitespace-nowrap shrink-0">
               <Filter size={13} className="text-blue-700" />
               Color:
@@ -1138,50 +1416,162 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                   </div>
                 </div>
 
-                {/* Combined Color Size Matrix Table */}
-                <div className="overflow-x-auto">
+                {/* Combined Color Size Matrix — Device-Adjusted Layout (No Bottom Slider) */}
+                {/* Mobile / Tablet Card Grid (< lg) */}
+                <div className="lg:hidden p-2.5 sm:p-3.5 bg-slate-100/70 space-y-2.5">
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {cs.sizeRows.map((sr, idx) => (
+                      <div
+                        key={`mob-${cs.color}-sz-${sr.label}`}
+                        className={`rounded-xl border border-slate-300 p-2.5 space-y-2 ${
+                          idx % 2 === 0 ? theme.rowEvenBg : theme.rowOddBg
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className="px-2 py-0.5 rounded bg-slate-900 text-white text-xs font-extrabold">
+                              {sr.label}
+                            </span>
+                            <span className="text-xs font-mono font-bold text-slate-700 truncate">
+                              Dia: {sr.dias}
+                            </span>
+                          </div>
+                          {sr.remarks && (
+                            <span className="text-[11px] font-semibold text-slate-600 truncate max-w-[140px]">
+                              {sr.remarks}
+                            </span>
+                          )}
+                        </div>
+                        {renderMobileMetricGrid({
+                          fileReq: fmtKgCell(sr.fileReq),
+                          fileReqNum: sr.fileReq,
+                          overCon: fmtPlainCell(sr.overCon),
+                          overConNum: sr.overCon,
+                          addRep: fmtPlainCell(sr.addReplace),
+                          addRepNum: sr.addReplace,
+                          totalReq: fmtKgCell(sr.totalReq),
+                          totalReqNum: sr.totalReq,
+                          storeRcvd: fmtKgCell(sr.storeRcvd),
+                          storeRcvdNum: sr.storeRcvd,
+                          rcvdBal: fmtKgCell(sr.rcvdBal),
+                          rcvdBalNum: sr.rcvdBal,
+                          cutSup: fmtKgCell(sr.cuttingSupply),
+                          cutSupNum: sr.cuttingSupply,
+                          inHand: fmtKgCell(sr.storeInHand),
+                          inHandNum: sr.storeInHand,
+                          reqSupBal: fmtKgCell(sr.reqSupBal),
+                          reqSupBalNum: sr.reqSupBal,
+                        })}
+                      </div>
+                    ))}
+
+                    {cs.sizeRows.length > 0 && (
+                      <div
+                        className={`sm:col-span-2 rounded-xl border-2 border-slate-400 p-3 space-y-2 ${theme.totalBg}`}
+                      >
+                        <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-400/60">
+                          <span className="text-xs font-extrabold uppercase tracking-wider text-slate-950">
+                            {cs.color} Total ({selectedSize !== 'ALL' ? selectedSize : 'S–2XL'})
+                          </span>
+                          <span className="text-xs font-mono font-extrabold text-blue-950">
+                            Req: {fmtKgCell(cs.sizeTotal.totalReq)}
+                          </span>
+                        </div>
+                        {renderMobileMetricGrid({
+                          fileReq: fmtKgCell(cs.sizeTotal.fileReq),
+                          fileReqNum: cs.sizeTotal.fileReq,
+                          overCon: fmtPlainCell(cs.sizeTotal.overCon),
+                          overConNum: cs.sizeTotal.overCon,
+                          addRep: fmtPlainCell(cs.sizeTotal.addReplace),
+                          addRepNum: cs.sizeTotal.addReplace,
+                          totalReq: fmtKgCell(cs.sizeTotal.totalReq),
+                          totalReqNum: cs.sizeTotal.totalReq,
+                          storeRcvd: fmtKgCell(cs.sizeTotal.storeRcvd),
+                          storeRcvdNum: cs.sizeTotal.storeRcvd,
+                          rcvdBal: fmtKgCell(cs.sizeTotal.rcvdBal),
+                          rcvdBalNum: cs.sizeTotal.rcvdBal,
+                          cutSup: fmtKgCell(cs.sizeTotal.cuttingSupply),
+                          cutSupNum: cs.sizeTotal.cuttingSupply,
+                          inHand: fmtKgCell(cs.sizeTotal.storeInHand),
+                          inHandNum: cs.sizeTotal.storeInHand,
+                          reqSupBal: fmtKgCell(cs.sizeTotal.reqSupBal),
+                          reqSupBalNum: cs.sizeTotal.reqSupBal,
+                        })}
+                      </div>
+                    )}
+
+                    {cs.bindingRows.map((br) => (
+                      <div
+                        key={`mob-${cs.color}-bind-${br.label}`}
+                        className="sm:col-span-2 rounded-xl border border-amber-300 bg-amber-50/80 p-2.5 space-y-2"
+                      >
+                        <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-amber-200">
+                          <div className="flex items-center gap-2">
+                            <span className="px-2 py-0.5 rounded bg-amber-700 text-white text-xs font-extrabold uppercase">
+                              {br.label}
+                            </span>
+                            <span className="text-xs font-mono font-bold text-slate-700">
+                              Dia: {br.dias}
+                            </span>
+                          </div>
+                          {br.remarks && (
+                            <span className="text-[11px] font-semibold text-slate-700 truncate max-w-[160px]">
+                              {br.remarks}
+                            </span>
+                          )}
+                        </div>
+                        {renderMobileMetricGrid({
+                          fileReq: fmtKgCell(br.fileReq),
+                          fileReqNum: br.fileReq,
+                          overCon: fmtPlainCell(br.overCon),
+                          overConNum: br.overCon,
+                          addRep: fmtPlainCell(br.addReplace),
+                          addRepNum: br.addReplace,
+                          totalReq: fmtKgCell(br.totalReq),
+                          totalReqNum: br.totalReq,
+                          storeRcvd: fmtKgCell(br.storeRcvd),
+                          storeRcvdNum: br.storeRcvd,
+                          rcvdBal: fmtKgCell(br.rcvdBal),
+                          rcvdBalNum: br.rcvdBal,
+                          cutSup: fmtKgCell(br.cuttingSupply),
+                          cutSupNum: br.cuttingSupply,
+                          inHand: fmtKgCell(br.storeInHand),
+                          inHandNum: br.storeInHand,
+                          reqSupBal: fmtKgCell(br.reqSupBal),
+                          reqSupBalNum: br.reqSupBal,
+                        })}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Desktop Table Fitted to Width (lg+, No Bottom Slider) */}
+                <div className="hidden lg:block w-full overflow-hidden">
                   <table className="w-full text-center border-collapse">
                     <thead>
                       <tr className="bg-slate-100 text-slate-950">
-                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
-                          Color
-                        </th>
-                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
-                          Size
-                        </th>
-                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
-                          Dia
-                        </th>
-                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
-                          File Req
-                        </th>
-                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
-                          Over Con
-                        </th>
-                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-amber-50 text-amber-950">
-                          Need Add / Rep
-                        </th>
-                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-blue-100/80 text-blue-950">
-                          Total Req Qty
-                        </th>
-                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-emerald-100/80 text-emerald-950">
-                          Store Rcvd
-                        </th>
-                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-rose-50 text-rose-950">
-                          Rcvd Balance
-                        </th>
-                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
-                          Cutting Supply
-                        </th>
-                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-indigo-100/80 text-indigo-950">
-                          Store In Hand
-                        </th>
-                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-amber-50 text-amber-950">
-                          Req-Sup Bal
-                        </th>
-                        <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
-                          Remarks
-                        </th>
+                        {[
+                          { label: 'Color', cls: '' },
+                          { label: 'Size', cls: '' },
+                          { label: 'Dia', cls: '' },
+                          { label: 'File Req', cls: '' },
+                          { label: 'Over Con', cls: '' },
+                          { label: 'Add / Rep', cls: 'bg-amber-50 text-amber-950' },
+                          { label: 'Total Req', cls: 'bg-blue-100/80 text-blue-950' },
+                          { label: 'Store Rcvd', cls: 'bg-emerald-100/80 text-emerald-950' },
+                          { label: 'Rcvd Bal', cls: 'bg-rose-50 text-rose-950' },
+                          { label: 'Cutting Sup', cls: '' },
+                          { label: 'In Hand', cls: 'bg-indigo-100/80 text-indigo-950' },
+                          { label: 'Req-Sup Bal', cls: 'bg-amber-50 text-amber-950' },
+                          { label: 'Remarks', cls: '' },
+                        ].map((h) => (
+                          <th
+                            key={h.label}
+                            className={`px-1.5 xl:px-2.5 py-2.5 text-[10px] xl:text-[11px] font-extrabold uppercase tracking-tight border border-slate-300 text-center leading-tight ${h.cls}`}
+                          >
+                            {h.label}
+                          </th>
+                        ))}
                       </tr>
                     </thead>
                     <tbody>
@@ -1190,20 +1580,20 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                           key={`${cs.color}-sz-${sr.label}`}
                           className={`${idx % 2 === 0 ? theme.rowEvenBg : theme.rowOddBg} hover:bg-blue-50/50 transition-colors`}
                         >
-                          <td className="px-3.5 py-3 text-sm font-extrabold text-slate-950 border border-slate-300 text-center whitespace-nowrap">
-                            <span className="inline-flex items-center justify-center gap-2">
+                          <td className="px-1.5 xl:px-2.5 py-2 text-xs xl:text-sm font-extrabold text-slate-950 border border-slate-300 text-center [overflow-wrap:anywhere]">
+                            <span className="inline-flex items-center justify-center gap-1.5">
                               <span
-                                className="h-3 w-3 rounded-xs border border-slate-500 shrink-0"
+                                className="h-2.5 w-2.5 rounded-xs border border-slate-500 shrink-0"
                                 style={{ backgroundColor: theme.swatchHex }}
                                 aria-hidden="true"
                               />
                               <span>{cs.color}</span>
                             </span>
                           </td>
-                          <td className="px-3.5 py-3 text-sm font-extrabold text-slate-950 border border-slate-300 text-center whitespace-nowrap">
+                          <td className="px-1.5 xl:px-2.5 py-2 text-xs xl:text-sm font-extrabold text-slate-950 border border-slate-300 text-center">
                             {sr.label}
                           </td>
-                          <td className="px-3.5 py-3 text-sm font-mono tabular-nums text-center font-extrabold text-slate-800 border border-slate-300 whitespace-nowrap">
+                          <td className="px-1.5 xl:px-2.5 py-2 text-xs font-mono tabular-nums text-center font-extrabold text-slate-800 border border-slate-300">
                             {sr.dias}
                           </td>
                           {renderMetricCell(fmtKgCell(sr.fileReq), sr.fileReq)}
@@ -1215,7 +1605,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                           {renderMetricCell(fmtKgCell(sr.cuttingSupply), sr.cuttingSupply)}
                           {renderMetricCell(fmtKgCell(sr.storeInHand), sr.storeInHand, 'hand')}
                           {renderMetricCell(fmtKgCell(sr.reqSupBal), sr.reqSupBal, 'bal')}
-                          <td className="px-3.5 py-3 text-sm font-semibold text-slate-800 border border-slate-300 text-center min-w-[120px] max-w-[260px] break-words">
+                          <td className="px-1.5 xl:px-2.5 py-2 text-xs font-semibold text-slate-800 border border-slate-300 text-center max-w-[160px] [overflow-wrap:anywhere]">
                             {sr.remarks || '-'}
                           </td>
                         </tr>
@@ -1226,7 +1616,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                         <tr className={`${theme.totalBg} font-extrabold text-slate-950 border-t-2 border-slate-400`}>
                           <td
                             colSpan={3}
-                            className="px-3.5 py-3.5 text-sm font-extrabold uppercase tracking-wider text-slate-950 border border-slate-300 text-center whitespace-nowrap"
+                            className="px-1.5 xl:px-2.5 py-2.5 text-xs xl:text-sm font-extrabold uppercase tracking-wider text-slate-950 border border-slate-300 text-center"
                           >
                             {cs.color} Total ({selectedSize !== 'ALL' ? selectedSize : 'S–2XL'})
                           </td>
@@ -1239,7 +1629,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                           {renderMetricCell(fmtKgCell(cs.sizeTotal.cuttingSupply), cs.sizeTotal.cuttingSupply, undefined, true)}
                           {renderMetricCell(fmtKgCell(cs.sizeTotal.storeInHand), cs.sizeTotal.storeInHand, 'hand', true)}
                           {renderMetricCell(fmtKgCell(cs.sizeTotal.reqSupBal), cs.sizeTotal.reqSupBal, 'bal', true)}
-                          <td className="px-3.5 py-3.5 text-sm font-bold text-slate-900 border border-slate-300 text-center">
+                          <td className="px-1.5 xl:px-2.5 py-2.5 text-xs font-bold text-slate-900 border border-slate-300 text-center">
                             -
                           </td>
                         </tr>
@@ -1251,20 +1641,20 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                           key={`${cs.color}-bind-${br.label}`}
                           className="bg-amber-50/60 hover:bg-amber-50 text-slate-950 border-t border-slate-300 transition-colors"
                         >
-                          <td className="px-3.5 py-3 text-sm font-extrabold text-slate-950 border border-slate-300 text-center whitespace-nowrap">
-                            <span className="inline-flex items-center justify-center gap-2">
+                          <td className="px-1.5 xl:px-2.5 py-2 text-xs xl:text-sm font-extrabold text-slate-950 border border-slate-300 text-center break-words">
+                            <span className="inline-flex items-center justify-center gap-1.5">
                               <span
-                                className="h-3 w-3 rounded-xs border border-slate-500 shrink-0"
+                                className="h-2.5 w-2.5 rounded-xs border border-slate-500 shrink-0"
                                 style={{ backgroundColor: theme.swatchHex }}
                                 aria-hidden="true"
                               />
                               <span>{cs.color}</span>
                             </span>
                           </td>
-                          <td className="px-3.5 py-3 text-sm font-extrabold uppercase text-amber-950 border border-slate-300 text-center whitespace-nowrap">
+                          <td className="px-1.5 xl:px-2.5 py-2 text-xs xl:text-sm font-extrabold uppercase text-amber-950 border border-slate-300 text-center">
                             {br.label}
                           </td>
-                          <td className="px-3.5 py-3 text-sm font-mono tabular-nums text-center font-extrabold text-slate-800 border border-slate-300 whitespace-nowrap">
+                          <td className="px-1.5 xl:px-2.5 py-2 text-xs font-mono tabular-nums text-center font-extrabold text-slate-800 border border-slate-300">
                             {br.dias}
                           </td>
                           {renderMetricCell(fmtKgCell(br.fileReq), br.fileReq)}
@@ -1276,7 +1666,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                           {renderMetricCell(fmtKgCell(br.cuttingSupply), br.cuttingSupply)}
                           {renderMetricCell(fmtKgCell(br.storeInHand), br.storeInHand, 'hand')}
                           {renderMetricCell(fmtKgCell(br.reqSupBal), br.reqSupBal, 'bal')}
-                          <td className="px-3.5 py-3 text-sm font-semibold text-slate-800 border border-slate-300 text-center min-w-[120px] max-w-[260px] break-words">
+                          <td className="px-1.5 xl:px-2.5 py-2 text-xs font-semibold text-slate-800 border border-slate-300 text-center max-w-[160px] break-words">
                             {br.remarks || '-'}
                           </td>
                         </tr>
@@ -1349,7 +1739,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                           )}
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-x-5 gap-y-1 text-xs sm:text-sm font-mono tabular-nums">
+                        <div className="flex flex-wrap items-center gap-x-4 sm:gap-x-5 gap-y-1 text-xs sm:text-sm font-mono tabular-nums">
                           <span>
                             <span className={theme.headerMuted}>Req:</span>{' '}
                             <strong className="font-extrabold">{fmtKg(summary.totalReq)} Kg</strong>
@@ -1373,50 +1763,162 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                         </div>
                       </div>
 
-                      {/* Color Size Matrix Table */}
-                      <div className="overflow-x-auto">
+                      {/* Mobile & Tablet Responsive Cards (< lg, No Bottom Slider) */}
+                      <div className="lg:hidden p-2.5 sm:p-3 bg-slate-50/70">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                          {sec.detailRows.map((row, idx) => (
+                            <div
+                              key={`mob-${row._uniqueKey || idx}`}
+                              className={`rounded-xl border border-slate-300 p-2.5 space-y-2 ${
+                                idx % 2 === 0 ? theme.rowEvenBg : theme.rowOddBg
+                              }`}
+                            >
+                              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <span className="px-2 py-0.5 rounded bg-slate-900 text-white text-xs font-extrabold">
+                                    {row.SIZE}
+                                  </span>
+                                  <span className="text-xs font-mono font-bold text-slate-700 truncate">
+                                    Dia: {row.DIA || '-'}
+                                  </span>
+                                </div>
+                                {row.REMARKS && row.REMARKS !== '-' && (
+                                  <span className="text-[11px] font-semibold text-slate-600 truncate max-w-[140px]">
+                                    {row.REMARKS}
+                                  </span>
+                                )}
+                              </div>
+                              {renderMobileMetricGrid({
+                                fileReq: row['FILE REQ'],
+                                fileReqNum: row._fileReqNum,
+                                overCon: row['OVER CON'],
+                                overConNum: row._overConNum,
+                                addRep: row['Need Additional/ Replace'],
+                                addRepNum: row._addReplaceNum,
+                                totalReq: row['TOTAL REQ QTY'],
+                                totalReqNum: row._totalReqNum,
+                                storeRcvd: row['STORE RCVD'],
+                                storeRcvdNum: row._storeRcvdNum,
+                                rcvdBal: row['RCVD BALANCE'],
+                                rcvdBalNum: row._rcvdBalNum,
+                                cutSup: row['CUTTING SUPPLY'],
+                                cutSupNum: row._cuttingSupplyNum,
+                                inHand: row['STORE IN HAND'],
+                                inHandNum: row._storeInHandNum,
+                                reqSupBal: row['REQ-SUP BALANCE'],
+                                reqSupBalNum: row._reqSupBalNum,
+                              })}
+                            </div>
+                          ))}
+
+                          {sec.totalRows.map((totRow, tIdx) => (
+                            <div
+                              key={`mob-${totRow._uniqueKey || `tot-${tIdx}`}`}
+                              className={`sm:col-span-2 rounded-xl border-2 border-slate-400 p-3 space-y-2 ${theme.totalBg}`}
+                            >
+                              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-400/60">
+                                <span className="text-xs font-extrabold uppercase tracking-wider text-slate-950">
+                                  {sec.color} Total
+                                </span>
+                                {totRow.REMARKS && totRow.REMARKS !== '-' && (
+                                  <span className="text-xs font-bold text-slate-800">{totRow.REMARKS}</span>
+                                )}
+                              </div>
+                              {renderMobileMetricGrid({
+                                fileReq: totRow['FILE REQ'],
+                                fileReqNum: totRow._fileReqNum,
+                                overCon: totRow['OVER CON'],
+                                overConNum: totRow._overConNum,
+                                addRep: totRow['Need Additional/ Replace'],
+                                addRepNum: totRow._addReplaceNum,
+                                totalReq: totRow['TOTAL REQ QTY'],
+                                totalReqNum: totRow._totalReqNum,
+                                storeRcvd: totRow['STORE RCVD'],
+                                storeRcvdNum: totRow._storeRcvdNum,
+                                rcvdBal: totRow['RCVD BALANCE'],
+                                rcvdBalNum: totRow._rcvdBalNum,
+                                cutSup: totRow['CUTTING SUPPLY'],
+                                cutSupNum: totRow._cuttingSupplyNum,
+                                inHand: totRow['STORE IN HAND'],
+                                inHandNum: totRow._storeInHandNum,
+                                reqSupBal: totRow['REQ-SUP BALANCE'],
+                                reqSupBalNum: totRow._reqSupBalNum,
+                              })}
+                            </div>
+                          ))}
+
+                          {sec.crossRows.map((crRow, cIdx) => (
+                            <div
+                              key={`mob-${crRow._uniqueKey || `cross-${cIdx}`}`}
+                              className="sm:col-span-2 rounded-xl border border-amber-300 bg-amber-50/80 p-2.5 space-y-2"
+                            >
+                              <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-amber-200">
+                                <div className="flex items-center gap-2">
+                                  <span className="px-2 py-0.5 rounded bg-amber-700 text-white text-xs font-extrabold uppercase">
+                                    {crRow.SIZE}
+                                  </span>
+                                  <span className="text-xs font-mono font-bold text-slate-700">
+                                    Dia: {crRow.DIA || '-'}
+                                  </span>
+                                </div>
+                                {crRow.REMARKS && crRow.REMARKS !== '-' && (
+                                  <span className="text-[11px] font-semibold text-slate-700 truncate max-w-[160px]">
+                                    {crRow.REMARKS}
+                                  </span>
+                                )}
+                              </div>
+                              {renderMobileMetricGrid({
+                                fileReq: crRow['FILE REQ'],
+                                fileReqNum: crRow._fileReqNum,
+                                overCon: crRow['OVER CON'],
+                                overConNum: crRow._overConNum,
+                                addRep: crRow['Need Additional/ Replace'],
+                                addRepNum: crRow._addReplaceNum,
+                                totalReq: crRow['TOTAL REQ QTY'],
+                                totalReqNum: crRow._totalReqNum,
+                                storeRcvd: crRow['STORE RCVD'],
+                                storeRcvdNum: crRow._storeRcvdNum,
+                                rcvdBal: crRow['RCVD BALANCE'],
+                                rcvdBalNum: crRow._rcvdBalNum,
+                                cutSup: crRow['CUTTING SUPPLY'],
+                                cutSupNum: crRow._cuttingSupplyNum,
+                                inHand: crRow['STORE IN HAND'],
+                                inHandNum: crRow._storeInHandNum,
+                                reqSupBal: crRow['REQ-SUP BALANCE'],
+                                reqSupBalNum: crRow._reqSupBalNum,
+                              })}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* Desktop Fitted Color Size Matrix Table (lg+, No Bottom Slider) */}
+                      <div className="hidden lg:block w-full overflow-hidden">
                         <table className="w-full text-center border-collapse">
                           <thead>
                             <tr className="bg-slate-100 text-slate-950">
-                              <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
-                                Color
-                              </th>
-                              <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
-                                Size
-                              </th>
-                              <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
-                                Dia
-                              </th>
-                              <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
-                                File Req
-                              </th>
-                              <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
-                                Over Con
-                              </th>
-                              <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-amber-50 text-amber-950">
-                                Need Add / Rep
-                              </th>
-                              <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-blue-100/80 text-blue-950">
-                                Total Req Qty
-                              </th>
-                              <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-emerald-100/80 text-emerald-950">
-                                Store Rcvd
-                              </th>
-                              <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-rose-50 text-rose-950">
-                                Rcvd Balance
-                              </th>
-                              <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
-                                Cutting Supply
-                              </th>
-                              <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-indigo-100/80 text-indigo-950">
-                                Store In Hand
-                              </th>
-                              <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap bg-amber-50 text-amber-950">
-                                Req-Sup Bal
-                              </th>
-                              <th className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap">
-                                Remarks
-                              </th>
+                              {[
+                                { label: 'Color', cls: '' },
+                                { label: 'Size', cls: '' },
+                                { label: 'Dia', cls: '' },
+                                { label: 'File Req', cls: '' },
+                                { label: 'Over Con', cls: '' },
+                                { label: 'Add / Rep', cls: 'bg-amber-50 text-amber-950' },
+                                { label: 'Total Req', cls: 'bg-blue-100/80 text-blue-950' },
+                                { label: 'Store Rcvd', cls: 'bg-emerald-100/80 text-emerald-950' },
+                                { label: 'Rcvd Bal', cls: 'bg-rose-50 text-rose-950' },
+                                { label: 'Cutting Sup', cls: '' },
+                                { label: 'In Hand', cls: 'bg-indigo-100/80 text-indigo-950' },
+                                { label: 'Req-Sup Bal', cls: 'bg-amber-50 text-amber-950' },
+                                { label: 'Remarks', cls: '' },
+                              ].map((h) => (
+                                <th
+                                  key={h.label}
+                                  className={`px-1.5 xl:px-2.5 py-2.5 text-[10px] xl:text-[11px] font-extrabold uppercase tracking-tight border border-slate-300 text-center leading-tight ${h.cls}`}
+                                >
+                                  {h.label}
+                                </th>
+                              ))}
                             </tr>
                           </thead>
                           <tbody>
@@ -1425,20 +1927,20 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                                 key={row._uniqueKey || idx}
                                 className={`${idx % 2 === 0 ? theme.rowEvenBg : theme.rowOddBg} hover:bg-blue-50/50 transition-colors`}
                               >
-                                <td className="px-3.5 py-3 text-sm font-extrabold text-slate-950 border border-slate-300 text-center whitespace-nowrap">
-                                  <span className="inline-flex items-center justify-center gap-2">
+                                <td className="px-1.5 xl:px-2.5 py-2 text-xs xl:text-sm font-extrabold text-slate-950 border border-slate-300 text-center break-words">
+                                  <span className="inline-flex items-center justify-center gap-1.5">
                                     <span
-                                      className="h-3 w-3 rounded-xs border border-slate-500 shrink-0"
+                                      className="h-2.5 w-2.5 rounded-xs border border-slate-500 shrink-0"
                                       style={{ backgroundColor: theme.swatchHex }}
                                       aria-hidden="true"
                                     />
                                     <span>{row.COLOR}</span>
                                   </span>
                                 </td>
-                                <td className="px-3.5 py-3 text-sm font-extrabold text-slate-950 border border-slate-300 text-center whitespace-nowrap">
+                                <td className="px-1.5 xl:px-2.5 py-2 text-xs xl:text-sm font-extrabold text-slate-950 border border-slate-300 text-center">
                                   {row.SIZE}
                                 </td>
-                                <td className="px-3.5 py-3 text-sm font-mono tabular-nums text-center font-extrabold text-slate-800 border border-slate-300 whitespace-nowrap">
+                                <td className="px-1.5 xl:px-2.5 py-2 text-xs font-mono tabular-nums text-center font-extrabold text-slate-800 border border-slate-300">
                                   {row.DIA}
                                 </td>
                                 {renderMetricCell(row['FILE REQ'], row._fileReqNum)}
@@ -1450,7 +1952,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                                 {renderMetricCell(row['CUTTING SUPPLY'], row._cuttingSupplyNum)}
                                 {renderMetricCell(row['STORE IN HAND'], row._storeInHandNum, 'hand')}
                                 {renderMetricCell(row['REQ-SUP BALANCE'], row._reqSupBalNum, 'bal')}
-                                <td className="px-3.5 py-3 text-sm font-semibold text-slate-800 border border-slate-300 text-center min-w-[120px] max-w-[240px] break-words">
+                                <td className="px-1.5 xl:px-2.5 py-2 text-xs font-semibold text-slate-800 border border-slate-300 text-center max-w-[160px] break-words">
                                   {row.REMARKS || '-'}
                                 </td>
                               </tr>
@@ -1463,7 +1965,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                               >
                                 <td
                                   colSpan={3}
-                                  className="px-3.5 py-3.5 text-sm font-extrabold uppercase tracking-wider text-slate-950 border border-slate-300 text-center"
+                                  className="px-1.5 xl:px-2.5 py-2.5 text-xs xl:text-sm font-extrabold uppercase tracking-wider text-slate-950 border border-slate-300 text-center"
                                 >
                                   {sec.color} Total
                                 </td>
@@ -1476,7 +1978,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                                 {renderMetricCell(totRow['CUTTING SUPPLY'], totRow._cuttingSupplyNum, undefined, true)}
                                 {renderMetricCell(totRow['STORE IN HAND'], totRow._storeInHandNum, 'hand', true)}
                                 {renderMetricCell(totRow['REQ-SUP BALANCE'], totRow._reqSupBalNum, 'bal', true)}
-                                <td className="px-3.5 py-3.5 text-sm font-bold text-slate-900 border border-slate-300 text-center">
+                                <td className="px-1.5 xl:px-2.5 py-2.5 text-xs font-bold text-slate-900 border border-slate-300 text-center">
                                   {totRow.REMARKS || '-'}
                                 </td>
                               </tr>
@@ -1487,20 +1989,20 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                                 key={crRow._uniqueKey || `cross-${cIdx}`}
                                 className="bg-amber-50/40 hover:bg-amber-50/70 text-slate-950 border-t border-slate-300 transition-colors"
                               >
-                                <td className="px-3.5 py-3 text-sm font-extrabold text-slate-950 border border-slate-300 text-center whitespace-nowrap">
-                                  <span className="inline-flex items-center justify-center gap-2">
+                                <td className="px-1.5 xl:px-2.5 py-2 text-xs xl:text-sm font-extrabold text-slate-950 border border-slate-300 text-center break-words">
+                                  <span className="inline-flex items-center justify-center gap-1.5">
                                     <span
-                                      className="h-3 w-3 rounded-xs border border-slate-500 shrink-0"
+                                      className="h-2.5 w-2.5 rounded-xs border border-slate-500 shrink-0"
                                       style={{ backgroundColor: theme.swatchHex }}
                                       aria-hidden="true"
                                     />
                                     <span>{crRow.COLOR}</span>
                                   </span>
                                 </td>
-                                <td className="px-3.5 py-3 text-sm font-extrabold uppercase text-slate-950 border border-slate-300 text-center whitespace-nowrap">
+                                <td className="px-1.5 xl:px-2.5 py-2 text-xs xl:text-sm font-extrabold uppercase text-slate-950 border border-slate-300 text-center">
                                   {crRow.SIZE}
                                 </td>
-                                <td className="px-3.5 py-3 text-sm font-mono tabular-nums text-center font-extrabold text-slate-800 border border-slate-300 whitespace-nowrap">
+                                <td className="px-1.5 xl:px-2.5 py-2 text-xs font-mono tabular-nums text-center font-extrabold text-slate-800 border border-slate-300">
                                   {crRow.DIA}
                                 </td>
                                 {renderMetricCell(crRow['FILE REQ'], crRow._fileReqNum)}
@@ -1512,7 +2014,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                                 {renderMetricCell(crRow['CUTTING SUPPLY'], crRow._cuttingSupplyNum)}
                                 {renderMetricCell(crRow['STORE IN HAND'], crRow._storeInHandNum, 'hand')}
                                 {renderMetricCell(crRow['REQ-SUP BALANCE'], crRow._reqSupBalNum, 'bal')}
-                                <td className="px-3.5 py-3 text-sm font-semibold text-slate-800 border border-slate-300 text-center min-w-[120px] max-w-[240px] break-words">
+                                <td className="px-1.5 xl:px-2.5 py-2 text-xs font-semibold text-slate-800 border border-slate-300 text-center max-w-[160px] break-words">
                                   {crRow.REMARKS || '-'}
                                 </td>
                               </tr>
@@ -1528,33 +2030,100 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
           ))}
         </div>
       ) : (
-        /* Flat Sheet Table Mode with Color-Wise Highlighting */
-        <div className="bg-white rounded-xl border border-slate-300 overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-center border-collapse border border-slate-300">
+        /* Flat Sheet Table Mode — Device-Adjusted Layout (No Bottom Slider) */
+        <>
+          {/* Mobile & Tablet Responsive Cards (< lg) */}
+          <div className="lg:hidden grid grid-cols-1 md:grid-cols-2 gap-3">
+            {filteredRows.map((row, idx) => {
+              const theme = colorThemeLookup.get(row.COLOR) || getColorTheme(row.COLOR, idx);
+              return (
+                <div
+                  key={`mob-flat-${row._uniqueKey || idx}`}
+                  className={`rounded-xl border-2 ${theme.outerBorder} overflow-hidden ${
+                    row._isTotalRow ? theme.totalBg : 'bg-white'
+                  }`}
+                >
+                  <div
+                    className={`${theme.headerBg} ${theme.headerText} px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs`}
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5 font-mono font-extrabold min-w-0">
+                      <span
+                        className="h-3 w-3 rounded-xs border border-white/70 shrink-0"
+                        style={{ backgroundColor: theme.swatchHex }}
+                      />
+                      <span>{row.COLOR}</span>
+                      <span className="opacity-70">·</span>
+                      <span>{row.SIZE}</span>
+                      {row.DIA && row.DIA !== '-' && (
+                        <>
+                          <span className="opacity-70">·</span>
+                          <span>Dia {row.DIA}</span>
+                        </>
+                      )}
+                    </div>
+                    <span className={`text-[11px] font-mono ${theme.headerMuted}`}>
+                      {row['File No'] || '-'} / {row.PO || '-'}
+                    </span>
+                  </div>
+                  <div className="p-2.5 space-y-2">
+                    <div className="flex items-center justify-between gap-2 text-[11px] font-bold text-slate-600">
+                      <span className="truncate">Style: {row.STYLE || '-'}</span>
+                      {row.REMARKS && row.REMARKS !== '-' && (
+                        <span className="truncate max-w-[150px] text-slate-800">{row.REMARKS}</span>
+                      )}
+                    </div>
+                    {renderMobileMetricGrid({
+                      fileReq: row['FILE REQ'],
+                      fileReqNum: row._fileReqNum,
+                      overCon: row['OVER CON'],
+                      overConNum: row._overConNum,
+                      addRep: row['Need Additional/ Replace'],
+                      addRepNum: row._addReplaceNum,
+                      totalReq: row['TOTAL REQ QTY'],
+                      totalReqNum: row._totalReqNum,
+                      storeRcvd: row['STORE RCVD'],
+                      storeRcvdNum: row._storeRcvdNum,
+                      rcvdBal: row['RCVD BALANCE'],
+                      rcvdBalNum: row._rcvdBalNum,
+                      cutSup: row['CUTTING SUPPLY'],
+                      cutSupNum: row._cuttingSupplyNum,
+                      inHand: row['STORE IN HAND'],
+                      inHandNum: row._storeInHandNum,
+                      reqSupBal: row['REQ-SUP BALANCE'],
+                      reqSupBalNum: row._reqSupBalNum,
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Desktop Fitted Table (lg+, No Bottom Slider) */}
+          <div className="hidden lg:block bg-white rounded-xl border border-slate-300 overflow-hidden">
+            <table className="w-full text-center border-collapse">
               <thead>
                 <tr className="bg-slate-100 text-slate-950">
                   {[
-                    'File No',
+                    'File',
                     'PO',
-                    'STYLE',
-                    'COLOR',
-                    'SIZE',
-                    'DIA',
-                    'FILE REQ',
-                    'OVER CON',
-                    'Need Add / Rep',
-                    'TOTAL REQ QTY',
-                    'STORE RCVD',
-                    'RCVD BALANCE',
-                    'CUTTING SUPPLY',
-                    'STORE IN HAND',
-                    'REQ-SUP BALANCE',
-                    'REMARKS',
+                    'Style',
+                    'Color',
+                    'Size',
+                    'Dia',
+                    'File Req',
+                    'Over Con',
+                    'Add / Rep',
+                    'Total Req',
+                    'Store Rcvd',
+                    'Rcvd Bal',
+                    'Cut Sup',
+                    'In Hand',
+                    'Req-Sup',
+                    'Remarks',
                   ].map((h) => (
                     <th
                       key={h}
-                      className="px-3.5 py-3 text-xs font-extrabold uppercase tracking-wider border border-slate-300 text-center whitespace-nowrap"
+                      className="px-1 xl:px-1.5 2xl:px-2.5 py-2.5 text-[10px] xl:text-[11px] font-extrabold uppercase tracking-tight border border-slate-300 text-center leading-tight"
                     >
                       {h}
                     </th>
@@ -1578,31 +2147,31 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                             : theme.rowOddBg
                       } ${isNewColorGroup && idx > 0 ? theme.flatBorderTop : ''} hover:bg-blue-50/50 transition-colors`}
                     >
-                      <td className="px-3.5 py-3 text-sm font-mono font-extrabold text-slate-950 border border-slate-300 text-center whitespace-nowrap">
+                      <td className="px-1 xl:px-1.5 py-2 text-[10px] xl:text-xs font-mono font-extrabold text-slate-950 border border-slate-300 text-center [overflow-wrap:anywhere]">
                         {row['File No'] || '-'}
                       </td>
-                      <td className="px-3.5 py-3 text-sm font-mono font-extrabold text-slate-950 border border-slate-300 text-center whitespace-nowrap">
+                      <td className="px-1 xl:px-1.5 py-2 text-[10px] xl:text-xs font-mono font-extrabold text-slate-950 border border-slate-300 text-center [overflow-wrap:anywhere]">
                         {row.PO || '-'}
                       </td>
-                      <td className="px-3.5 py-3 text-sm font-extrabold text-slate-950 border border-slate-300 text-center whitespace-nowrap">
+                      <td className="px-1 xl:px-1.5 py-2 text-[10px] xl:text-xs font-extrabold text-slate-950 border border-slate-300 text-center [overflow-wrap:anywhere] max-w-[90px]">
                         {row.STYLE || '-'}
                       </td>
                       <td
-                        className={`px-3.5 py-3 text-sm font-extrabold border border-slate-300 text-center whitespace-nowrap ${theme.flatCellBg}`}
+                        className={`px-1 xl:px-1.5 py-2 text-[10px] xl:text-xs font-extrabold border border-slate-300 text-center [overflow-wrap:anywhere] ${theme.flatCellBg}`}
                       >
-                        <span className="inline-flex items-center justify-center gap-2">
+                        <span className="inline-flex items-center justify-center gap-1">
                           <span
-                            className="h-3 w-3 rounded-xs border border-slate-400 shrink-0"
+                            className="h-2.5 w-2.5 rounded-xs border border-slate-400 shrink-0"
                             style={{ backgroundColor: theme.swatchHex }}
                             aria-hidden="true"
                           />
                           <span>{row.COLOR}</span>
                         </span>
                       </td>
-                      <td className="px-3.5 py-3 text-sm font-extrabold text-slate-950 border border-slate-300 text-center whitespace-nowrap">
+                      <td className="px-1 xl:px-1.5 py-2 text-[10px] xl:text-xs font-extrabold text-slate-950 border border-slate-300 text-center">
                         {row.SIZE}
                       </td>
-                      <td className="px-3.5 py-3 text-sm font-mono tabular-nums text-center font-extrabold text-slate-800 border border-slate-300 whitespace-nowrap">
+                      <td className="px-1 xl:px-1.5 py-2 text-[10px] xl:text-xs font-mono tabular-nums text-center font-extrabold text-slate-800 border border-slate-300">
                         {row.DIA}
                       </td>
                       {renderMetricCell(row['FILE REQ'], row._fileReqNum, undefined, Boolean(row._isTotalRow))}
@@ -1614,7 +2183,7 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                       {renderMetricCell(row['CUTTING SUPPLY'], row._cuttingSupplyNum, undefined, Boolean(row._isTotalRow))}
                       {renderMetricCell(row['STORE IN HAND'], row._storeInHandNum, 'hand', Boolean(row._isTotalRow))}
                       {renderMetricCell(row['REQ-SUP BALANCE'], row._reqSupBalNum, 'bal', Boolean(row._isTotalRow))}
-                      <td className="px-3.5 py-3 text-sm font-semibold text-slate-800 border border-slate-300 text-center min-w-[120px] max-w-[240px] break-words">
+                      <td className="px-1 xl:px-2 py-2 text-[10px] xl:text-xs font-semibold text-slate-800 border border-slate-300 text-center max-w-[110px] [overflow-wrap:anywhere]">
                         {row.REMARKS || '-'}
                       </td>
                     </tr>
@@ -1622,6 +2191,191 @@ export const BrFabricUpdateView: React.FC<BrFabricUpdateViewProps> = ({
                 })}
               </tbody>
             </table>
+          </div>
+        </>
+      )}
+
+      {/* Report Generation & Column Selection Modal (PDF / Excel / JPEG) */}
+      {showExportModal && (
+        <div className="fixed inset-0 z-50 bg-slate-950/65 backdrop-blur-[1px] flex items-center justify-center p-3 sm:p-5 overflow-y-auto">
+          <div className="bg-white rounded-xl border border-slate-300 w-full max-w-2xl overflow-hidden my-auto shadow-xl">
+            {/* Modal Header */}
+            <div className="px-4 sm:px-5 py-3.5 bg-slate-900 text-white flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <Download size={18} className="text-teal-400 shrink-0" />
+                <div className="min-w-0">
+                  <h2 className="text-sm sm:text-base font-extrabold truncate">
+                    BR FABRIC UPDATE — Report Export
+                  </h2>
+                  <p className="text-[11px] text-slate-300 truncate">
+                    Select layout scope, customize columns, and download PDF, Excel or JPEG
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowExportModal(false)}
+                className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white cursor-pointer shrink-0"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-4 sm:p-5 max-h-[80vh] overflow-y-auto space-y-4">
+              {/* Active Data Scope Summary */}
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs flex flex-wrap items-center justify-between gap-2">
+                <span className="font-semibold text-slate-700">
+                  <strong className="text-slate-900">Active Data:</strong> {activeFilterSummary}
+                </span>
+                <span className="font-mono font-extrabold text-teal-800">
+                  {totals.blockCount} PO · {totals.colorCount} Clr · {filteredRows.length} rows
+                </span>
+              </div>
+
+              {/* Report Layout Scope + Title */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Report Layout Mode</label>
+                  <select
+                    value={exportScope}
+                    onChange={(e) => setExportScope(e.target.value as BrFabricExportMode)}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white font-bold text-slate-900"
+                  >
+                    <option value="grouped">Color Sections (File / PO-Wise)</option>
+                    <option value="summary">Color Summary (All Files Combined)</option>
+                    <option value="flat">Sheet Table (Flat Rows)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-slate-700 mb-1">Report Filename / Title</label>
+                  <input
+                    value={customReportTitle}
+                    onChange={(e) => setCustomReportTitle(e.target.value)}
+                    placeholder={defaultExportTitle}
+                    className="w-full px-3 py-2 rounded-lg border border-slate-300 font-bold text-slate-900"
+                  />
+                </div>
+              </div>
+
+              {/* Column Selection Section */}
+              <div className="rounded-xl border border-slate-300 p-3.5 space-y-3 bg-slate-50/70">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Columns3 size={15} className="text-teal-700" />
+                    <span className="text-xs font-extrabold uppercase tracking-wider text-slate-800">
+                      Column Selection ({selectedExportCols.length}/{ALL_COLUMN_KEYS.length})
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedExportCols(ALL_COLUMN_KEYS)}
+                      className="px-2 py-1 rounded bg-white border border-slate-300 hover:bg-slate-100 text-[11px] font-bold text-slate-800 cursor-pointer"
+                    >
+                      Select All
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedExportCols(STORE_FOCUS_COLUMNS)}
+                      className="px-2 py-1 rounded bg-white border border-slate-300 hover:bg-slate-100 text-[11px] font-bold text-teal-800 cursor-pointer"
+                    >
+                      Store Balance
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedExportCols(COMPACT_REQ_COLUMNS)}
+                      className="px-2 py-1 rounded bg-white border border-slate-300 hover:bg-slate-100 text-[11px] font-bold text-indigo-800 cursor-pointer"
+                    >
+                      Req vs Rcvd
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedExportCols([])}
+                      className="px-2 py-1 rounded bg-white border border-rose-200 hover:bg-rose-50 text-[11px] font-bold text-rose-700 cursor-pointer"
+                    >
+                      Clear All
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {BR_FABRIC_COLUMNS.map((col) => {
+                    const checked = selectedExportCols.includes(col.key);
+                    return (
+                      <button
+                        key={col.key}
+                        type="button"
+                        onClick={() => toggleExportColumn(col.key)}
+                        className={`px-2.5 py-2 rounded-lg border text-left text-xs font-bold flex items-center justify-between gap-1.5 transition cursor-pointer ${
+                          checked
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                        }`}
+                      >
+                        <span className="truncate">{col.label}</span>
+                        <span
+                          className={`h-4 w-4 rounded flex items-center justify-center shrink-0 ${
+                            checked ? 'bg-teal-500 text-white' : 'border border-slate-400 bg-white'
+                          }`}
+                        >
+                          {checked && <Check size={11} strokeWidth={3} />}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <p className="text-[11px] text-slate-600">
+                  In <strong>Color Sections</strong> and <strong>Color Summary</strong> modes, File No / PO / Style are shown in section headers when selected; in <strong>Sheet Table</strong> mode, every selected column appears directly in the table.
+                </p>
+              </div>
+
+              {exportFeedback && (
+                <div
+                  className={`px-3 py-2.5 rounded-lg border text-xs font-bold ${
+                    exportFeedback.type === 'error'
+                      ? 'bg-rose-50 text-rose-900 border-rose-300'
+                      : 'bg-emerald-50 text-emerald-900 border-emerald-300'
+                  }`}
+                >
+                  {exportFeedback.text}
+                </div>
+              )}
+
+              {/* Export Action Buttons */}
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-200">
+                <button
+                  type="button"
+                  disabled={selectedExportCols.length === 0 || isExporting !== null}
+                  onClick={() => handleRunExport('pdf')}
+                  className="py-2.5 px-4 rounded-lg bg-rose-700 hover:bg-rose-800 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <FileText size={15} />
+                  <span>{isExporting === 'pdf' ? 'Generating...' : 'Download PDF'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={selectedExportCols.length === 0 || isExporting !== null}
+                  onClick={() => handleRunExport('excel')}
+                  className="py-2.5 px-4 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <FileSpreadsheet size={15} />
+                  <span>{isExporting === 'excel' ? 'Generating...' : 'Download Excel'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={selectedExportCols.length === 0 || isExporting !== null}
+                  onClick={() => handleRunExport('jpeg')}
+                  className="py-2.5 px-4 rounded-lg bg-indigo-700 hover:bg-indigo-800 disabled:opacity-50 text-white text-xs font-extrabold inline-flex items-center justify-center gap-2 cursor-pointer"
+                >
+                  <ImageIcon size={15} />
+                  <span>{isExporting === 'jpeg' ? 'Rendering...' : 'Download JPEG'}</span>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}

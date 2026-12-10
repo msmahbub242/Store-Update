@@ -48,6 +48,15 @@ import { SewingPlanningTab } from './components/SewingPlanningTab';
 import { PushNotificationCenter } from './components/PushNotificationCenter';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import {
+  LineWiseQueueItem,
+  PLANNING_LOCAL_STORAGE_KEY,
+  PlanningRow,
+  SEWING_PLANNING_SPREADSHEET_ID,
+  SewingPlanDocument,
+  buildLineWiseQueuesFromPlan,
+  fetchLiveSewingPlanFromGoogleSheet,
+} from './utils/planningParser';
 
 const GOOGLE_SPREADSHEET_ID = '13JOa8EhpNDESBd7aEVpyu8PUjfh_-Fgk';
 const SHEET_BASE = `https://docs.google.com/spreadsheets/d/${GOOGLE_SPREADSHEET_ID}`;
@@ -288,6 +297,21 @@ export default function App() {
     slotKey: string;
     field: 'fabric' | 'sewing' | 'finishing';
   } | null>(null);
+  const [expandedLineCards, setExpandedLineCards] = useState<Record<string, boolean>>({});
+  const [sewingPlanDoc, setSewingPlanDoc] = useState<SewingPlanDocument | null>(() => {
+    try {
+      const cached = localStorage.getItem(PLANNING_LOCAL_STORAGE_KEY);
+      if (cached) {
+        const parsed = JSON.parse(cached) as SewingPlanDocument;
+        if (parsed && Array.isArray(parsed.rows) && parsed.rows.length > 0) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore cache parse errors
+    }
+    return null;
+  });
 
   // Authorization state for Line Allocation management (Protected on public URL)
   const [isAuthorized, setIsAuthorized] = useState<boolean>(() => {
@@ -794,11 +818,28 @@ export default function App() {
     }
   }, [tabsData, discoverTabs]);
 
-  // Unified sync function that always queries live pubhtml and fetches live sheets
+  const syncSewingPlanLive = useCallback(async () => {
+    try {
+      const liveDoc = await fetchLiveSewingPlanFromGoogleSheet(SEWING_PLANNING_SPREADSHEET_ID);
+      setSewingPlanDoc(liveDoc);
+      try {
+        localStorage.setItem(PLANNING_LOCAL_STORAGE_KEY, JSON.stringify(liveDoc));
+      } catch {
+        // ignore storage quota errors
+      }
+    } catch (err) {
+      console.warn('Sewing planning live sync notice:', err);
+    }
+  }, []);
+
+  // Unified sync function that always queries live pubhtml, buyer tabs, and Sewing Planning sheet
   const syncAllData = useCallback(async (isSilent = true) => {
     setIsRefreshing(true);
     try {
-      const liveTabs = await discoverTabs();
+      const [liveTabs] = await Promise.all([
+        discoverTabs(),
+        syncSewingPlanLive(),
+      ]);
       const listToFetch = liveTabs && liveTabs.length > 0 ? liveTabs : tabs;
       await fetchAllTabs(listToFetch, isSilent);
     } catch (err: any) {
@@ -806,7 +847,7 @@ export default function App() {
     } finally {
       setIsRefreshing(false);
     }
-  }, [discoverTabs, fetchAllTabs, tabs]);
+  }, [discoverTabs, fetchAllTabs, syncSewingPlanLive, tabs]);
 
   // Initial load: Instant cached view + immediate parallel background revalidation
   useEffect(() => {
@@ -1212,56 +1253,162 @@ export default function App() {
     );
   };
 
-  // Line-wise aggregated metrics for summary
+  // Fast lookup indexes to match Sewing Planning POs to buyer sheet rows for Fabric / Acc readiness
+  const masterOrderLookup = useMemo(() => {
+    const norm = (val: unknown) =>
+      String(val ?? '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '');
+
+    const byPoStyle = new Map<string, any>();
+    const byPo = new Map<string, any>();
+    const byFileStyle = new Map<string, any>();
+
+    allMasterOrders.forEach((order) => {
+      const poNorm = norm(order['PO']);
+      const styleNorm = norm(order['STYLE']);
+      const fileNorm = norm(order['File No']);
+
+      if (poNorm && poNorm !== 'tba') {
+        if (styleNorm && !byPoStyle.has(`${poNorm}___${styleNorm}`)) {
+          byPoStyle.set(`${poNorm}___${styleNorm}`, order);
+        }
+        if (!byPo.has(poNorm)) {
+          byPo.set(poNorm, order);
+        }
+      }
+      if (fileNorm && styleNorm && !byFileStyle.has(`${fileNorm}___${styleNorm}`)) {
+        byFileStyle.set(`${fileNorm}___${styleNorm}`, order);
+      }
+    });
+
+    return { norm, byPoStyle, byPo, byFileStyle };
+  }, [allMasterOrders]);
+
+  const findMatchingMasterOrder = useCallback(
+    (planRow: PlanningRow) => {
+      const { norm, byPoStyle, byPo, byFileStyle } = masterOrderLookup;
+      const poNorm = norm(planRow.poNo);
+      const styleNorm = norm(planRow.style);
+      const fileNorm = norm(planRow.fileNo);
+
+      if (poNorm && poNorm !== 'tba') {
+        if (styleNorm) {
+          const exact = byPoStyle.get(`${poNorm}___${styleNorm}`);
+          if (exact) return exact;
+        }
+        const byPoMatch = byPo.get(poNorm);
+        if (byPoMatch) return byPoMatch;
+      }
+      if (fileNorm && styleNorm) {
+        const byFileMatch = byFileStyle.get(`${fileNorm}___${styleNorm}`);
+        if (byFileMatch) return byFileMatch;
+      }
+      return null;
+    },
+    [masterOrderLookup]
+  );
+
+  // Ordered Line-Wise production queue synchronized directly from Sewing Planning:
+  // "Sewing Running" first, then "Queued" sequentially (including shared lines e.g. "2,5")
+  const lineWiseQueues = useMemo(() => {
+    const rawQueues = buildLineWiseQueuesFromPlan(sewingPlanDoc, TOTAL_SEWING_LINES);
+    const enriched: Record<
+      string,
+      Array<
+        LineWiseQueueItem & {
+          matchedOrder: any;
+          readiness: ReturnType<typeof checkOrderReadiness>;
+        }
+      >
+    > = {};
+
+    ALL_LINE_NAMES.forEach((lineName) => {
+      const items = rawQueues[lineName] || [];
+      enriched[lineName] = items.map((item) => {
+        const matchedOrder = findMatchingMasterOrder(item.planRow);
+        const readiness = checkOrderReadiness(matchedOrder);
+        return {
+          ...item,
+          matchedOrder,
+          readiness,
+        };
+      });
+    });
+
+    return enriched;
+  }, [sewingPlanDoc, findMatchingMasterOrder]);
+
+  // Line-wise aggregated metrics for summary (derived from Sewing Planning queue)
   const lineMetrics = useMemo(() => {
     let totalAllocatedPos = 0;
+    let totalRunningPos = 0;
     let totalReadyPos = 0;
-    let linesWithFullQueue = 0;
+    let activeLinesCount = 0;
+    let totalSewingQty = 0;
+    let totalBalanceQty = 0;
+    const seenDedupeIds = new Set<string>();
 
-    ALL_LINE_NAMES.forEach(line => {
-      const keys = lineAllocations[line] || [];
-      totalAllocatedPos += keys.length;
-      if (keys.length === 5) linesWithFullQueue++;
-      keys.forEach(k => {
-        const order = getOrderFromKey(k);
-        if (order && checkOrderReadiness(order).isReady) {
-          totalReadyPos++;
+    ALL_LINE_NAMES.forEach((line) => {
+      const items = lineWiseQueues[line] || [];
+      if (items.length > 0) activeLinesCount++;
+      totalAllocatedPos += items.length;
+      items.forEach((item) => {
+        if (item.isRunning) totalRunningPos++;
+        if (item.readiness.isReady) totalReadyPos++;
+        if (!seenDedupeIds.has(item.planRow.id)) {
+          seenDedupeIds.add(item.planRow.id);
+          totalSewingQty += item.planRow.sewing;
+          totalBalanceQty += item.planRow.bls;
         }
       });
     });
 
     return {
       totalAllocatedPos,
+      totalRunningPos,
+      totalQueuedPos: Math.max(0, totalAllocatedPos - totalRunningPos),
       totalReadyPos,
-      linesWithFullQueue,
-      readyPercentage: totalAllocatedPos > 0 ? Math.round((totalReadyPos / totalAllocatedPos) * 100) : 0
+      activeLinesCount,
+      totalSewingQty,
+      totalBalanceQty,
+      readyPercentage: totalAllocatedPos > 0 ? Math.round((totalReadyPos / totalAllocatedPos) * 100) : 0,
     };
-  }, [lineAllocations, getOrderFromKey]);
+  }, [lineWiseQueues]);
 
   // Filtered line list based on line filter & search query
   const displayedLineNames = useMemo(() => {
-    return ALL_LINE_NAMES.filter(lineName => {
+    return ALL_LINE_NAMES.filter((lineName) => {
       if (selectedLineFilter !== 'ALL' && lineName !== selectedLineFilter) {
         return false;
       }
       if (globalFilter.trim()) {
         const q = globalFilter.toLowerCase();
-        // Check if line name matches
         if (lineName.toLowerCase().includes(q)) return true;
-        // Check if any allocated PO inside this line matches
-        const keys = lineAllocations[lineName] || [];
-        return keys.some(k => {
-          const order = getOrderFromKey(k);
-          if (!order) return false;
-          return Object.entries(order).some(([key, val]) => {
-            if (key.startsWith('_')) return false;
-            return String(val ?? '').toLowerCase().includes(q);
-          });
+        const items = lineWiseQueues[lineName] || [];
+        return items.some((entry) => {
+          const r = entry.planRow;
+          const matchesPlan =
+            r.poNo.toLowerCase().includes(q) ||
+            r.style.toLowerCase().includes(q) ||
+            r.buyer.toLowerCase().includes(q) ||
+            r.item.toLowerCase().includes(q) ||
+            r.fileNo.toLowerCase().includes(q) ||
+            r.remarks.toLowerCase().includes(q) ||
+            r.shareLine.toLowerCase().includes(q);
+          if (matchesPlan) return true;
+          if (entry.matchedOrder) {
+            return Object.entries(entry.matchedOrder).some(([key, val]) => {
+              if (key.startsWith('_')) return false;
+              return String(val ?? '').toLowerCase().includes(q);
+            });
+          }
+          return false;
         });
       }
       return true;
     });
-  }, [selectedLineFilter, globalFilter, lineAllocations, getOrderFromKey]);
+  }, [selectedLineFilter, globalFilter, lineWiseQueues]);
 
   if (publicRackCode) {
     return (
@@ -1415,7 +1562,9 @@ export default function App() {
                   <div className="min-w-0">
                     <p className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider truncate">Sewing Lines</p>
                     <p className="text-lg sm:text-2xl md:text-3xl font-extrabold text-slate-900 font-mono tabular-nums mt-0.5 sm:mt-1">15 Lines</p>
-                    <p className="text-[11px] sm:text-xs font-semibold text-slate-600 mt-0.5 sm:mt-1 truncate">Up to 5 POs/line</p>
+                    <p className="text-[11px] sm:text-xs font-semibold text-slate-600 mt-0.5 sm:mt-1 truncate">
+                      {lineMetrics.activeLinesCount} active in plan
+                    </p>
                   </div>
                   <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-xl bg-amber-50 text-amber-700 border border-amber-300 flex items-center justify-center shrink-0">
                     <Factory size={18} className="sm:hidden" />
@@ -1425,16 +1574,34 @@ export default function App() {
 
                 <div className="bg-white p-3 sm:p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-2 sm:gap-3">
                   <div className="min-w-0">
-                    <p className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider truncate">Allocated POs</p>
+                    <p className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider truncate">Running / Queued</p>
                     <p className="text-lg sm:text-2xl md:text-3xl font-extrabold text-blue-900 font-mono tabular-nums mt-0.5 sm:mt-1">
-                      {lineMetrics.totalAllocatedPos}{' '}
-                      <span className="text-xs sm:text-sm font-semibold text-slate-400">/ 75</span>
+                      {lineMetrics.totalRunningPos}{' '}
+                      <span className="text-xs sm:text-sm font-bold text-amber-700">Running</span>
                     </p>
-                    <p className="text-[11px] sm:text-xs font-bold text-emerald-700 mt-0.5 sm:mt-1 truncate">{lineMetrics.linesWithFullQueue} full (5/5)</p>
+                    <p className="text-[11px] sm:text-xs font-bold text-slate-600 mt-0.5 sm:mt-1 truncate">
+                      {lineMetrics.totalQueuedPos} queued · {lineMetrics.totalAllocatedPos} total
+                    </p>
                   </div>
                   <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-xl bg-blue-50 text-blue-700 border border-blue-300 flex items-center justify-center shrink-0">
                     <ClipboardList size={18} className="sm:hidden" />
                     <ClipboardList size={22} className="hidden sm:block" />
+                  </div>
+                </div>
+
+                <div className="bg-white p-3 sm:p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-2 sm:gap-3">
+                  <div className="min-w-0">
+                    <p className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider truncate">Sewing &amp; Balance</p>
+                    <p className="text-lg sm:text-2xl md:text-3xl font-extrabold text-slate-900 font-mono tabular-nums mt-0.5 sm:mt-1 truncate">
+                      {lineMetrics.totalSewingQty.toLocaleString()}
+                    </p>
+                    <p className="text-[11px] sm:text-xs font-bold text-indigo-800 mt-0.5 sm:mt-1 font-mono truncate">
+                      Bal: {lineMetrics.totalBalanceQty.toLocaleString()} pcs
+                    </p>
+                  </div>
+                  <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-xl bg-indigo-50 text-indigo-800 border border-indigo-300 flex items-center justify-center shrink-0">
+                    <Boxes size={18} className="sm:hidden" />
+                    <Boxes size={22} className="hidden sm:block" />
                   </div>
                 </div>
 
@@ -1450,20 +1617,6 @@ export default function App() {
                   <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-xl bg-emerald-600 text-white border border-emerald-700 flex items-center justify-center shrink-0">
                     <PackageCheck size={18} className="sm:hidden" />
                     <PackageCheck size={22} className="hidden sm:block" />
-                  </div>
-                </div>
-
-                <div className="bg-white p-3 sm:p-5 rounded-xl border border-slate-300 flex items-center justify-between gap-2 sm:gap-3">
-                  <div className="min-w-0">
-                    <p className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider truncate">Orders Synced</p>
-                    <p className="text-lg sm:text-2xl md:text-3xl font-extrabold text-slate-900 font-mono tabular-nums mt-0.5 sm:mt-1">
-                      {allMasterOrders.length}
-                    </p>
-                    <p className="text-[11px] sm:text-xs font-semibold text-slate-600 mt-0.5 sm:mt-1 truncate">All buyer sheets</p>
-                  </div>
-                  <div className="h-9 w-9 sm:h-12 sm:w-12 rounded-xl bg-slate-100 text-slate-800 border border-slate-300 flex items-center justify-center shrink-0">
-                    <Boxes size={18} className="sm:hidden" />
-                    <Boxes size={22} className="hidden sm:block" />
                   </div>
                 </div>
               </>
@@ -1562,31 +1715,17 @@ export default function App() {
               <div className="flex items-center gap-2.5 flex-wrap">
                 {activeTabName === '__LINE_WISE__' && !isUniversalSearchActive ? (
                   <>
-                    {isAuthorized ? (
-                      <div className="flex items-center gap-2 px-3.5 py-2 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-900 border border-emerald-400">
-                        <ShieldCheck size={15} className="text-emerald-700 shrink-0" />
-                        <span>Planner Mode Active</span>
-                        <button
-                          onClick={handleLogout}
-                          className="ml-1 px-2 py-0.5 rounded bg-white border border-emerald-300 text-slate-700 hover:text-rose-700 font-bold cursor-pointer"
-                          title="Lock & exit planner session"
-                        >
-                          Lock
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        onClick={() => {
-                          setPendingLineToManage(null);
-                          setShowAuthModal(true);
-                        }}
-                        className="flex items-center gap-1.5 px-4 py-2.5 rounded-lg text-xs font-bold bg-amber-100 text-amber-950 hover:bg-amber-200 border border-amber-400 transition cursor-pointer"
-                        title="Log in to allocate or manage POs"
-                      >
-                        <Lock size={14} className="text-amber-800" />
-                        <span>Planner Login</span>
-                      </button>
-                    )}
+                    <button
+                      onClick={() => {
+                        setGlobalFilter('');
+                        setActiveTabName('__PLANNING__');
+                      }}
+                      className="flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-bold bg-blue-50 text-blue-950 hover:bg-blue-100 border border-blue-300 transition cursor-pointer whitespace-nowrap"
+                      title="PO serial is synced from Sewing Planning tab"
+                    >
+                      <CalendarDays size={14} className="text-blue-700 shrink-0" />
+                      <span>Sewing Planning Order</span>
+                    </button>
 
                     <div className="flex items-center bg-slate-100 p-1 rounded-lg border border-slate-300">
                       <button
@@ -1819,6 +1958,9 @@ export default function App() {
         ) : activeTabName === '__PLANNING__' && !isUniversalSearchActive ? (
           <SewingPlanningTab
             isAuthorized={isAuthorized}
+            isAutoRefreshEnabled={isAutoRefreshEnabled}
+            externalPlanDoc={sewingPlanDoc}
+            onPlanDocChange={setSewingPlanDoc}
             onRequestAuth={() => {
               setPendingLineToManage(null);
               setAuthError(null);
@@ -1834,6 +1976,7 @@ export default function App() {
             lineNames={ALL_LINE_NAMES}
             getOrderFromKey={getOrderFromKey}
             checkOrderReadiness={checkOrderReadiness}
+            sewingPlanDoc={sewingPlanDoc}
             initialMode={reportInitialMode}
           />
         ) : isBrFabricUpdateTab(activeTabName) && !isUniversalSearchActive ? (
@@ -1844,7 +1987,7 @@ export default function App() {
             onRefresh={() => syncAllData(false)}
           />
         ) : activeTabName === '__LINE_WISE__' && !isUniversalSearchActive ? (
-          /* LINE WISE UPDATE VIEW */
+          /* LINE WISE UPDATE VIEW (Synchronized from Sewing Planning: Sewing Running first, then Queued sequentially) */
           <div className="space-y-3.5 sm:space-y-5">
             {/* Line Filter Bar (Line 01 to Line 15) */}
             <div className="bg-white p-3 sm:p-4 rounded-xl border border-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 sm:gap-3">
@@ -1865,7 +2008,7 @@ export default function App() {
                   All 15 Lines
                 </button>
                 {ALL_LINE_NAMES.map(lineName => {
-                  const count = (lineAllocations[lineName] || []).length;
+                  const count = (lineWiseQueues[lineName] || []).length;
                   return (
                     <button
                       key={lineName}
@@ -1890,9 +2033,42 @@ export default function App() {
           {lineViewMode === 'cards' ? (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
               {displayedLineNames.map(lineName => {
-                const allocatedKeys = lineAllocations[lineName] || [];
-                const orders = allocatedKeys.map(k => getOrderFromKey(k)).filter(Boolean);
-                const readyCount = orders.filter(o => checkOrderReadiness(o).isReady).length;
+                const fullQueue = lineWiseQueues[lineName] || [];
+                const q = globalFilter.trim().toLowerCase();
+                const filteredQueue = q
+                  ? fullQueue.filter((entry) => {
+                      const r = entry.planRow;
+                      if (
+                        lineName.toLowerCase().includes(q) ||
+                        r.poNo.toLowerCase().includes(q) ||
+                        r.style.toLowerCase().includes(q) ||
+                        r.buyer.toLowerCase().includes(q) ||
+                        r.item.toLowerCase().includes(q) ||
+                        r.fileNo.toLowerCase().includes(q) ||
+                        r.remarks.toLowerCase().includes(q) ||
+                        r.shareLine.toLowerCase().includes(q)
+                      ) {
+                        return true;
+                      }
+                      if (entry.matchedOrder) {
+                        return Object.entries(entry.matchedOrder).some(([k, v]) => {
+                          if (k.startsWith('_')) return false;
+                          return String(v ?? '').toLowerCase().includes(q);
+                        });
+                      }
+                      return false;
+                    })
+                  : fullQueue;
+
+                const isLineExpanded = Boolean(expandedLineCards[lineName]) || Boolean(q);
+                const visibleQueue = isLineExpanded ? filteredQueue : filteredQueue.slice(0, 6);
+                const hiddenCount = Math.max(0, filteredQueue.length - visibleQueue.length);
+
+                const runningCount = fullQueue.filter(item => item.isRunning).length;
+                const queuedCount = Math.max(0, fullQueue.length - runningCount);
+                const readyCount = fullQueue.filter(item => item.readiness.isReady).length;
+                const lineSewingTotal = fullQueue.reduce((s, item) => s + item.planRow.sewing, 0);
+                const lineBalanceTotal = fullQueue.reduce((s, item) => s + item.planRow.bls, 0);
 
                 return (
                   <div
@@ -1909,364 +2085,386 @@ export default function App() {
                           <h3 className="font-extrabold text-base text-white flex items-center gap-2">
                             <span>{lineName}</span>
                             <span className="text-xs font-mono font-bold text-amber-300">
-                              {orders.length}/5 POs
+                              {fullQueue.length} POs
                             </span>
                           </h3>
-                          <p className="text-xs text-slate-400">Production Queue</p>
+                          <p className="text-xs text-slate-400">
+                            {runningCount} Running · {queuedCount} Queued
+                          </p>
                         </div>
                       </div>
 
                       <button
                         onClick={() => {
-                          if (!requireAuthorization(lineName)) return;
-                          setEditingLine(lineName);
-                          setLineModalSearch('');
-                          setLineModalBuyerFilter('ALL');
+                          setGlobalFilter('');
+                          setActiveTabName('__PLANNING__');
                         }}
-                        className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold transition flex items-center gap-1.5 cursor-pointer"
-                        title={`Assign or manage 5 POs for ${lineName}`}
+                        className="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-300 border border-slate-700 text-xs font-extrabold transition flex items-center gap-1.5 cursor-pointer"
+                        title={`View ${lineName} inside Sewing Planning`}
                       >
-                        {isAuthorized ? <Plus size={14} /> : <Lock size={13} />}
-                        <span>Manage POs</span>
+                        <CalendarDays size={13} />
+                        <span>View Plan</span>
                       </button>
                     </div>
 
-                    {/* Readiness Summary Bar */}
-                    <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-300 flex items-center justify-between text-xs">
-                      <span className="font-bold text-slate-600 uppercase tracking-wider">Readiness</span>
+                    {/* Sewing Qty, Balance & Readiness Summary Bar */}
+                    <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-300 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2 font-mono font-bold text-slate-700">
+                        <span>Sew: <strong className="text-emerald-800">{lineSewingTotal.toLocaleString()}</strong></span>
+                        <span className="text-slate-300">|</span>
+                        <span>Bal: <strong className="text-indigo-900">{lineBalanceTotal.toLocaleString()}</strong></span>
+                      </div>
                       <span
-                        className={`font-extrabold flex items-center gap-1.5 px-2.5 py-0.5 rounded border ${
-                          readyCount === orders.length && orders.length > 0
+                        className={`font-extrabold flex items-center gap-1.5 px-2 py-0.5 rounded border ${
+                          readyCount === fullQueue.length && fullQueue.length > 0
                             ? 'bg-emerald-50 text-emerald-900 border-emerald-400'
                             : 'bg-amber-50 text-amber-900 border-amber-300'
                         }`}
                       >
-                        {readyCount === orders.length && orders.length > 0 ? <CheckCircle2 size={13} /> : <AlertCircle size={13} />}
-                        {readyCount} of {orders.length} Ready
+                        {readyCount === fullQueue.length && fullQueue.length > 0 ? <CheckCircle2 size={12} /> : <AlertCircle size={12} />}
+                        {readyCount}/{fullQueue.length} Ready
                       </span>
                     </div>
 
-                    {/* 5 PO Slots */}
+                    {/* Ordered PO Queue Cards (Sewing Running 1st, then Queued sequentially) */}
                     <div className="p-4 flex-1 flex flex-col gap-3.5 bg-slate-50/50">
-                      {Array.from({ length: 5 }).map((_, slotIndex) => {
-                        const order = orders[slotIndex];
-                        const slotNum = slotIndex + 1;
-                        const isRunning = slotIndex === 0;
+                      {filteredQueue.length === 0 ? (
+                        <div className="border border-dashed border-slate-300 bg-white rounded-xl p-5 text-center text-slate-500 text-xs font-semibold">
+                          {sewingPlanDoc
+                            ? 'No running or queued POs scheduled for this line in Sewing Planning.'
+                            : 'Syncing live queue from Sewing Planning...'}
+                        </div>
+                      ) : (
+                        <>
+                          {visibleQueue.map((item) => {
+                            const { planRow, matchedOrder, readiness, isRunning, statusCategory, statusLabel, serialNo, isSharedLine } = item;
+                            const pct = planRow.qtyPcs > 0
+                              ? Math.max(0, Math.min(100, Math.round((planRow.sewing / planRow.qtyPcs) * 100)))
+                              : 0;
+                            const slotKey = `${lineName}__${planRow.id}__${serialNo}`;
+                            const isCardExpanded = expandedReadiness?.slotKey === slotKey;
+                            const toggleField = (field: 'fabric' | 'sewing' | 'finishing') => {
+                              setExpandedReadiness((prev) =>
+                                prev?.slotKey === slotKey && prev.field === field
+                                  ? null
+                                  : { slotKey, field }
+                              );
+                            };
+                            const fabricText = matchedOrder ? String(matchedOrder['Fabric Update'] || 'Pending') : 'Not in Buyer Sheet';
+                            const sewingText = matchedOrder ? String(matchedOrder['Sewing Acc. Update'] || 'Pending') : 'Not in Buyer Sheet';
+                            const finishingText = matchedOrder ? String(matchedOrder['Finishing Acc. Update'] || 'Pending') : 'Not in Buyer Sheet';
 
-                        if (!order) {
-                          return (
-                            <div
-                              key={slotIndex}
-                              onClick={() => {
-                                if (!requireAuthorization(lineName)) return;
-                                setEditingLine(lineName);
-                                setLineModalSearch('');
-                                setLineModalBuyerFilter('ALL');
-                              }}
-                              className="border border-dashed border-slate-300 bg-white rounded-xl p-3 text-center text-slate-500 hover:border-amber-500 hover:bg-amber-50/30 transition cursor-pointer flex items-center justify-between gap-2"
-                            >
-                              <div className="flex items-center gap-2.5">
-                                <span className="h-7 w-7 rounded-md border border-slate-300 bg-slate-100 text-slate-700 font-extrabold font-mono text-xs flex items-center justify-center">
-                                  #{slotNum}
-                                </span>
-                                <span className="text-xs font-bold text-slate-600">Empty Slot {slotNum}</span>
-                              </div>
-                              <span className="text-xs font-semibold text-slate-500">
-                                {isAuthorized ? '+ Assign PO' : 'Locked'}
-                              </span>
-                            </div>
-                          );
-                        }
-
-                        const readiness = checkOrderReadiness(order);
-
-                        return (
-                          <div
-                            key={`slot_${lineName}_${slotIndex}_${allocatedKeys[slotIndex] || order._uniqueKey}`}
-                            className={`rounded-xl border p-3.5 bg-white ${
-                              isRunning ? 'border-2 border-amber-500' : 'border-slate-300'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-slate-200">
-                              <div className="flex items-center gap-2 flex-wrap">
-                                <span
-                                  className={`text-xs font-extrabold font-mono px-2 py-0.5 rounded border ${
-                                    isRunning
-                                      ? 'bg-amber-500 text-slate-950 border-amber-600'
-                                      : 'bg-slate-100 text-slate-800 border-slate-300'
-                                  }`}
-                                >
-                                  #{slotNum} {isRunning && '· RUNNING'}
-                                </span>
-                                <span className="text-xs font-bold text-blue-900 bg-blue-50 border border-blue-300 px-2 py-0.5 rounded">
-                                  {order._tabSource || 'Buyer'}
-                                </span>
-                              </div>
-
-                              <div className="flex items-center gap-1">
-                                {slotIndex > 0 && (
-                                  <button
-                                    onClick={() => movePoInLine(lineName, slotIndex, 'up')}
-                                    className="p-1 rounded border border-slate-300 text-slate-600 hover:text-slate-950 hover:bg-slate-100 cursor-pointer"
-                                    title="Move Up"
-                                  >
-                                    <ArrowUp size={13} />
-                                  </button>
-                                )}
-                                {slotIndex < orders.length - 1 && (
-                                  <button
-                                    onClick={() => movePoInLine(lineName, slotIndex, 'down')}
-                                    className="p-1 rounded border border-slate-300 text-slate-600 hover:text-slate-950 hover:bg-slate-100 cursor-pointer"
-                                    title="Move Down"
-                                  >
-                                    <ArrowDown size={13} />
-                                  </button>
-                                )}
-                                <button
-                                  onClick={() => removePoFromLine(lineName, order._uniqueKey)}
-                                  className="p-1 rounded border border-rose-300 text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                  title="Remove from line"
-                                >
-                                  <X size={13} />
-                                </button>
-                              </div>
-                            </div>
-
-                            {/* Crisp Bordered Order Grid */}
-                            <div className="border border-slate-300 rounded-lg overflow-hidden mb-2.5 text-xs">
-                              <div className="grid grid-cols-2 divide-x divide-slate-300 border-b border-slate-300 bg-slate-50">
-                                <div className="p-2">
-                                  <span className="text-[11px] font-bold uppercase text-slate-500 block">PO Number</span>
-                                  <span className="font-extrabold font-mono text-slate-950 text-sm block truncate">
-                                    {order['PO'] || '-'}
-                                  </span>
-                                </div>
-                                <div className="p-2">
-                                  <span className="text-[11px] font-bold uppercase text-slate-500 block">Style</span>
-                                  <span className="font-bold text-slate-900 text-xs block truncate" title={order['STYLE']}>
-                                    {order['STYLE'] || '-'}
-                                  </span>
-                                </div>
-                              </div>
-
-                              <div className="p-2 border-b border-slate-300 bg-white">
-                                <span className="text-[11px] font-bold uppercase text-slate-500 block">Item & File No</span>
-                                <span className="text-slate-900 font-bold text-xs block truncate">
-                                  {order['ITEM'] || '-'}{' '}
-                                  {order['File No'] && <span className="text-slate-600 font-mono">({order['File No']})</span>}
-                                </span>
-                              </div>
-
-                              <div className="grid grid-cols-2 divide-x divide-slate-300 bg-slate-50/70">
-                                <div className="p-2">
-                                  <span className="text-[11px] font-bold uppercase text-slate-500 block">Order Qty</span>
-                                  <span className="font-extrabold font-mono text-indigo-800 text-xs block">
-                                    {order['DZN'] || '-'} DZN
-                                  </span>
-                                </div>
-                                <div className="p-2">
-                                  <span className="text-[11px] font-bold uppercase text-slate-500 block">Ship Date</span>
-                                  <span className="font-bold font-mono text-slate-800 text-xs block">
-                                    {order['SHIP DATE'] || '-'}
-                                  </span>
-                                </div>
-                              </div>
-                            </div>
-
-                            <div className="space-y-2">
-                              <div className="flex items-center justify-between">
-                                <span className="text-slate-600 text-[11px] font-bold uppercase">Sewing Readiness</span>
-                                {readiness.isReady ? (
-                                  <span className="text-xs font-extrabold border border-emerald-500 bg-emerald-100 text-emerald-950 px-2.5 py-0.5 rounded flex items-center gap-1">
-                                    <CheckCircle2 size={12} className="text-emerald-700" />
-                                    READY FOR SEWING
-                                  </span>
-                                ) : (
-                                  <span className="text-xs font-bold border border-amber-400 bg-amber-50 text-amber-950 px-2.5 py-0.5 rounded flex items-center gap-1">
-                                    <AlertCircle size={12} className="text-amber-700" />
-                                    PENDING
-                                  </span>
-                                )}
-                              </div>
-
-                              <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-xs">
-                                {(() => {
-                                  const slotKey = `${lineName}__${slotIndex}`;
-                                  const isCardExpanded = expandedReadiness?.slotKey === slotKey;
-                                  const toggleField = (field: 'fabric' | 'sewing' | 'finishing') => {
-                                    setExpandedReadiness((prev) =>
-                                      prev?.slotKey === slotKey && prev.field === field
-                                        ? null
-                                        : { slotKey, field }
-                                    );
-                                  };
-                                  const fabricText = String(order['Fabric Update'] || 'Pending');
-                                  const sewingText = String(order['Sewing Acc. Update'] || 'Pending');
-                                  const finishingText = String(order['Finishing Acc. Update'] || 'Pending');
-
-                                  return (
-                                    <>
-                                      <button
-                                        type="button"
-                                        onClick={() => toggleField('fabric')}
-                                        title="Click to read full Fabric details"
-                                        className={`flex items-center justify-between gap-2 px-3 py-2 sm:block sm:p-1.5 rounded-md border text-left sm:text-center cursor-pointer transition min-w-0 ${
-                                          readiness.fabricOk
-                                            ? 'border-emerald-400 bg-emerald-50 hover:bg-emerald-100/80 text-emerald-950'
-                                            : 'border-rose-300 bg-rose-50 hover:bg-rose-100/80 text-rose-950'
-                                        } ${
-                                          isCardExpanded && expandedReadiness?.field === 'fabric'
-                                            ? 'ring-2 ring-slate-900 ring-offset-1'
-                                            : ''
-                                        }`}
+                            return (
+                              <div
+                                key={slotKey}
+                                className={`rounded-xl border p-3.5 bg-white ${
+                                  isRunning
+                                    ? 'border-2 border-amber-500 shadow-2xs'
+                                    : statusCategory === 'file_not_receive'
+                                      ? 'border-rose-300 bg-rose-50/15'
+                                      : 'border-slate-300'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-slate-200 flex-wrap">
+                                  <div className="flex items-center gap-1.5 flex-wrap">
+                                    <span
+                                      className={`text-xs font-extrabold font-mono px-2 py-0.5 rounded border ${
+                                        isRunning
+                                          ? 'bg-amber-500 text-slate-950 border-amber-600'
+                                          : statusCategory === 'file_not_receive'
+                                            ? 'bg-rose-100 text-rose-900 border-rose-300'
+                                            : 'bg-slate-100 text-slate-800 border-slate-300'
+                                      }`}
+                                    >
+                                      #{serialNo} · {statusLabel.toUpperCase()}
+                                    </span>
+                                    <span className="text-xs font-bold text-blue-900 bg-blue-50 border border-blue-300 px-2 py-0.5 rounded">
+                                      {planRow.buyer || matchedOrder?._tabSource || 'Buyer'}
+                                    </span>
+                                    {isSharedLine && (
+                                      <span
+                                        className="text-[11px] font-bold font-mono text-indigo-900 bg-indigo-50 border border-indigo-300 px-2 py-0.5 rounded"
+                                        title={`Shared across lines ${planRow.shareLine}`}
                                       >
-                                        <span className="text-[11px] sm:text-[10px] uppercase font-bold text-slate-600 flex items-center sm:justify-center gap-1 shrink-0">
-                                          <span>Fabric</span>
-                                          {isCardExpanded && expandedReadiness?.field === 'fabric' ? (
-                                            <ChevronUp size={11} />
-                                          ) : (
-                                            <ChevronDown size={11} className="opacity-60" />
-                                          )}
-                                        </span>
-                                        <span className="font-extrabold truncate block text-right sm:text-center min-w-0">{fabricText}</span>
-                                      </button>
+                                        Share: {planRow.shareLine}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
 
-                                      <button
-                                        type="button"
-                                        onClick={() => toggleField('sewing')}
-                                        title="Click to read full Sewing Accessories details"
-                                        className={`flex items-center justify-between gap-2 px-3 py-2 sm:block sm:p-1.5 rounded-md border text-left sm:text-center cursor-pointer transition min-w-0 ${
-                                          readiness.sewingOk
-                                            ? 'border-emerald-400 bg-emerald-50 hover:bg-emerald-100/80 text-emerald-950'
-                                            : 'border-rose-300 bg-rose-50 hover:bg-rose-100/80 text-rose-950'
-                                        } ${
-                                          isCardExpanded && expandedReadiness?.field === 'sewing'
-                                            ? 'ring-2 ring-slate-900 ring-offset-1'
-                                            : ''
-                                        }`}
-                                      >
-                                        <span className="text-[11px] sm:text-[10px] uppercase font-bold text-slate-600 flex items-center sm:justify-center gap-1 shrink-0">
-                                          <span className="sm:hidden">Sewing Acc</span>
-                                          <span className="hidden sm:inline">Sew Acc</span>
-                                          {isCardExpanded && expandedReadiness?.field === 'sewing' ? (
-                                            <ChevronUp size={11} />
-                                          ) : (
-                                            <ChevronDown size={11} className="opacity-60" />
-                                          )}
-                                        </span>
-                                        <span className="font-extrabold truncate block text-right sm:text-center min-w-0">{sewingText}</span>
-                                      </button>
+                                {/* Crisp Bordered Order + Sewing Qty & Balance QTY Grid */}
+                                <div className="border border-slate-300 rounded-lg overflow-hidden mb-2.5 text-xs">
+                                  <div className="grid grid-cols-2 divide-x divide-slate-300 border-b border-slate-300 bg-slate-50">
+                                    <div className="p-2">
+                                      <span className="text-[11px] font-bold uppercase text-slate-500 block">PO Number</span>
+                                      <span className="font-extrabold font-mono text-slate-950 text-sm block truncate">
+                                        {planRow.poNo || '-'}
+                                      </span>
+                                    </div>
+                                    <div className="p-2">
+                                      <span className="text-[11px] font-bold uppercase text-slate-500 block">Style</span>
+                                      <span className="font-bold text-slate-900 text-xs block truncate" title={planRow.style}>
+                                        {planRow.style || '-'}
+                                      </span>
+                                    </div>
+                                  </div>
 
-                                      <button
-                                        type="button"
-                                        onClick={() => toggleField('finishing')}
-                                        title="Click to read full Finishing Accessories details"
-                                        className={`flex items-center justify-between gap-2 px-3 py-2 sm:block sm:p-1.5 rounded-md border text-left sm:text-center cursor-pointer transition min-w-0 ${
-                                          readiness.finishingOk
-                                            ? 'border-emerald-400 bg-emerald-50 hover:bg-emerald-100/80 text-emerald-950'
-                                            : 'border-rose-300 bg-rose-50 hover:bg-rose-100/80 text-rose-950'
-                                        } ${
-                                          isCardExpanded && expandedReadiness?.field === 'finishing'
-                                            ? 'ring-2 ring-slate-900 ring-offset-1'
-                                            : ''
-                                        }`}
-                                      >
-                                        <span className="text-[11px] sm:text-[10px] uppercase font-bold text-slate-600 flex items-center sm:justify-center gap-1 shrink-0">
-                                          <span className="sm:hidden">Finishing Acc</span>
-                                          <span className="hidden sm:inline">Fin Acc</span>
-                                          {isCardExpanded && expandedReadiness?.field === 'finishing' ? (
-                                            <ChevronUp size={11} />
-                                          ) : (
-                                            <ChevronDown size={11} className="opacity-60" />
-                                          )}
-                                        </span>
-                                        <span className="font-extrabold truncate block text-right sm:text-center min-w-0">{finishingText}</span>
-                                      </button>
+                                  <div className="p-2 border-b border-slate-300 bg-white flex items-center justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <span className="text-[11px] font-bold uppercase text-slate-500 block">Item &amp; File No</span>
+                                      <span className="text-slate-900 font-bold text-xs block truncate">
+                                        {planRow.item || '-'}{' '}
+                                        {planRow.fileNo && <span className="text-slate-600 font-mono">(File {planRow.fileNo})</span>}
+                                      </span>
+                                    </div>
+                                    <div className="text-right shrink-0">
+                                      <span className="text-[10px] font-bold uppercase text-slate-500 block">Ship Date</span>
+                                      <span className="font-bold font-mono text-slate-800 text-xs">
+                                        {planRow.shipDate || 'TBA'}
+                                      </span>
+                                    </div>
+                                  </div>
 
-                                      {isCardExpanded && (
-                                        <div className="col-span-1 sm:col-span-3 mt-1 rounded-lg border border-slate-300 bg-slate-50 p-2.5 space-y-2 text-left">
-                                          <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200">
-                                            <span className="text-[11px] font-extrabold uppercase tracking-wide text-slate-700">
-                                              Full Accessories &amp; Fabric Details
+                                  <div className="grid grid-cols-3 divide-x divide-slate-300 bg-slate-50/70">
+                                    <div className="p-2">
+                                      <span className="text-[10px] font-bold uppercase text-slate-500 block">Plan Qty</span>
+                                      <span className="font-extrabold font-mono text-slate-900 text-xs block">
+                                        {planRow.qtyPcs.toLocaleString()}
+                                      </span>
+                                      <span className="text-[10px] font-mono text-slate-500">{planRow.qtyDz} DZN</span>
+                                    </div>
+                                    <div className="p-2 bg-emerald-50/50">
+                                      <span className="text-[10px] font-bold uppercase text-emerald-800 block">Sewing Qty</span>
+                                      <span className="font-extrabold font-mono text-emerald-900 text-xs block">
+                                        {planRow.sewing.toLocaleString()}
+                                      </span>
+                                      <span className="text-[10px] font-mono text-emerald-700">{pct}% done</span>
+                                    </div>
+                                    <div className={`p-2 ${planRow.bls < 0 ? 'bg-rose-50/60' : 'bg-indigo-50/50'}`}>
+                                      <span className={`text-[10px] font-bold uppercase block ${planRow.bls < 0 ? 'text-rose-800' : 'text-indigo-800'}`}>
+                                        Balance QTY
+                                      </span>
+                                      <span className={`font-extrabold font-mono text-xs block ${planRow.bls < 0 ? 'text-rose-900' : 'text-indigo-950'}`}>
+                                        {planRow.bls.toLocaleString()}
+                                      </span>
+                                      <span className="text-[10px] font-mono text-slate-500">PCS</span>
+                                    </div>
+                                  </div>
+
+                                  <div className="h-1.5 w-full bg-slate-200 border-t border-slate-300 overflow-hidden">
+                                    <div
+                                      className={`h-full transition-all ${isRunning ? 'bg-amber-500' : 'bg-emerald-600'}`}
+                                      style={{ width: `${pct}%` }}
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="space-y-2">
+                                  <div className="flex items-center justify-between">
+                                    <span className="text-slate-600 text-[11px] font-bold uppercase">Material Readiness</span>
+                                    {!matchedOrder ? (
+                                      <span className="text-[11px] font-bold border border-slate-300 bg-slate-100 text-slate-700 px-2 py-0.5 rounded">
+                                        Buyer Sheet Pending
+                                      </span>
+                                    ) : readiness.isReady ? (
+                                      <span className="text-xs font-extrabold border border-emerald-500 bg-emerald-100 text-emerald-950 px-2.5 py-0.5 rounded flex items-center gap-1">
+                                        <CheckCircle2 size={12} className="text-emerald-700" />
+                                        READY FOR SEWING
+                                      </span>
+                                    ) : (
+                                      <span className="text-xs font-bold border border-amber-400 bg-amber-50 text-amber-950 px-2.5 py-0.5 rounded flex items-center gap-1">
+                                        <AlertCircle size={12} className="text-amber-700" />
+                                        PENDING
+                                      </span>
+                                    )}
+                                  </div>
+
+                                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-1.5 text-xs">
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleField('fabric')}
+                                      title="Click to read full Fabric details"
+                                      className={`flex items-center justify-between gap-2 px-3 py-2 sm:block sm:p-1.5 rounded-md border text-left sm:text-center cursor-pointer transition min-w-0 ${
+                                        readiness.fabricOk
+                                          ? 'border-emerald-400 bg-emerald-50 hover:bg-emerald-100/80 text-emerald-950'
+                                          : 'border-rose-300 bg-rose-50 hover:bg-rose-100/80 text-rose-950'
+                                      } ${
+                                        isCardExpanded && expandedReadiness?.field === 'fabric'
+                                          ? 'ring-2 ring-slate-900 ring-offset-1'
+                                          : ''
+                                      }`}
+                                    >
+                                      <span className="text-[11px] sm:text-[10px] uppercase font-bold text-slate-600 flex items-center sm:justify-center gap-1 shrink-0">
+                                        <span>Fabric</span>
+                                        {isCardExpanded && expandedReadiness?.field === 'fabric' ? (
+                                          <ChevronUp size={11} />
+                                        ) : (
+                                          <ChevronDown size={11} className="opacity-60" />
+                                        )}
+                                      </span>
+                                      <span className="font-extrabold truncate block text-right sm:text-center min-w-0">{fabricText}</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleField('sewing')}
+                                      title="Click to read full Sewing Accessories details"
+                                      className={`flex items-center justify-between gap-2 px-3 py-2 sm:block sm:p-1.5 rounded-md border text-left sm:text-center cursor-pointer transition min-w-0 ${
+                                        readiness.sewingOk
+                                          ? 'border-emerald-400 bg-emerald-50 hover:bg-emerald-100/80 text-emerald-950'
+                                          : 'border-rose-300 bg-rose-50 hover:bg-rose-100/80 text-rose-950'
+                                      } ${
+                                        isCardExpanded && expandedReadiness?.field === 'sewing'
+                                          ? 'ring-2 ring-slate-900 ring-offset-1'
+                                          : ''
+                                      }`}
+                                    >
+                                      <span className="text-[11px] sm:text-[10px] uppercase font-bold text-slate-600 flex items-center sm:justify-center gap-1 shrink-0">
+                                        <span className="sm:hidden">Sewing Acc</span>
+                                        <span className="hidden sm:inline">Sew Acc</span>
+                                        {isCardExpanded && expandedReadiness?.field === 'sewing' ? (
+                                          <ChevronUp size={11} />
+                                        ) : (
+                                          <ChevronDown size={11} className="opacity-60" />
+                                        )}
+                                      </span>
+                                      <span className="font-extrabold truncate block text-right sm:text-center min-w-0">{sewingText}</span>
+                                    </button>
+
+                                    <button
+                                      type="button"
+                                      onClick={() => toggleField('finishing')}
+                                      title="Click to read full Finishing Accessories details"
+                                      className={`flex items-center justify-between gap-2 px-3 py-2 sm:block sm:p-1.5 rounded-md border text-left sm:text-center cursor-pointer transition min-w-0 ${
+                                        readiness.finishingOk
+                                          ? 'border-emerald-400 bg-emerald-50 hover:bg-emerald-100/80 text-emerald-950'
+                                          : 'border-rose-300 bg-rose-50 hover:bg-rose-100/80 text-rose-950'
+                                      } ${
+                                        isCardExpanded && expandedReadiness?.field === 'finishing'
+                                          ? 'ring-2 ring-slate-900 ring-offset-1'
+                                          : ''
+                                      }`}
+                                    >
+                                      <span className="text-[11px] sm:text-[10px] uppercase font-bold text-slate-600 flex items-center sm:justify-center gap-1 shrink-0">
+                                        <span className="sm:hidden">Finishing Acc</span>
+                                        <span className="hidden sm:inline">Fin Acc</span>
+                                        {isCardExpanded && expandedReadiness?.field === 'finishing' ? (
+                                          <ChevronUp size={11} />
+                                        ) : (
+                                          <ChevronDown size={11} className="opacity-60" />
+                                        )}
+                                      </span>
+                                      <span className="font-extrabold truncate block text-right sm:text-center min-w-0">{finishingText}</span>
+                                    </button>
+
+                                    {isCardExpanded && (
+                                      <div className="col-span-1 sm:col-span-3 mt-1 rounded-lg border border-slate-300 bg-slate-50 p-2.5 space-y-2 text-left">
+                                        <div className="flex items-center justify-between gap-2 pb-1.5 border-b border-slate-200">
+                                          <span className="text-[11px] font-extrabold uppercase tracking-wide text-slate-700">
+                                            Full Accessories &amp; Fabric Details
+                                          </span>
+                                          <button
+                                            type="button"
+                                            onClick={() => setExpandedReadiness(null)}
+                                            className="p-0.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200 cursor-pointer"
+                                            title="Close details"
+                                          >
+                                            <X size={13} />
+                                          </button>
+                                        </div>
+
+                                        <div className="space-y-1.5 text-xs">
+                                          <div
+                                            className={`p-2 rounded border ${
+                                              expandedReadiness?.field === 'fabric'
+                                                ? 'bg-white border-slate-400 shadow-2xs'
+                                                : 'bg-white/70 border-slate-200'
+                                            }`}
+                                          >
+                                            <span className="text-[10px] font-bold uppercase text-slate-500 block">
+                                              Fabric Update
                                             </span>
-                                            <button
-                                              type="button"
-                                              onClick={() => setExpandedReadiness(null)}
-                                              className="p-0.5 rounded text-slate-500 hover:text-slate-900 hover:bg-slate-200 cursor-pointer"
-                                              title="Close details"
+                                            <span
+                                              className={`font-bold whitespace-normal break-words block ${
+                                                readiness.fabricOk ? 'text-emerald-800' : 'text-rose-800'
+                                              }`}
                                             >
-                                              <X size={13} />
-                                            </button>
+                                              {fabricText}
+                                            </span>
                                           </div>
 
-                                          <div className="space-y-1.5 text-xs">
-                                            <div
-                                              className={`p-2 rounded border ${
-                                                expandedReadiness?.field === 'fabric'
-                                                  ? 'bg-white border-slate-400 shadow-2xs'
-                                                  : 'bg-white/70 border-slate-200'
+                                          <div
+                                            className={`p-2 rounded border ${
+                                              expandedReadiness?.field === 'sewing'
+                                                ? 'bg-white border-slate-400 shadow-2xs'
+                                                : 'bg-white/70 border-slate-200'
+                                            }`}
+                                          >
+                                            <span className="text-[10px] font-bold uppercase text-slate-500 block">
+                                              Sewing Acc. Update
+                                            </span>
+                                            <span
+                                              className={`font-bold whitespace-normal break-words block ${
+                                                readiness.sewingOk ? 'text-emerald-800' : 'text-rose-800'
                                               }`}
                                             >
-                                              <span className="text-[10px] font-bold uppercase text-slate-500 block">
-                                                Fabric Update
-                                              </span>
-                                              <span
-                                                className={`font-bold whitespace-normal break-words block ${
-                                                  readiness.fabricOk ? 'text-emerald-800' : 'text-rose-800'
-                                                }`}
-                                              >
-                                                {fabricText}
-                                              </span>
-                                            </div>
+                                              {sewingText}
+                                            </span>
+                                          </div>
 
-                                            <div
-                                              className={`p-2 rounded border ${
-                                                expandedReadiness?.field === 'sewing'
-                                                  ? 'bg-white border-slate-400 shadow-2xs'
-                                                  : 'bg-white/70 border-slate-200'
+                                          <div
+                                            className={`p-2 rounded border ${
+                                              expandedReadiness?.field === 'finishing'
+                                                ? 'bg-white border-slate-400 shadow-2xs'
+                                                : 'bg-white/70 border-slate-200'
+                                            }`}
+                                          >
+                                            <span className="text-[10px] font-bold uppercase text-slate-500 block">
+                                              Finishing Acc. Update
+                                            </span>
+                                            <span
+                                              className={`font-bold whitespace-normal break-words block ${
+                                                readiness.finishingOk ? 'text-emerald-800' : 'text-rose-800'
                                               }`}
                                             >
-                                              <span className="text-[10px] font-bold uppercase text-slate-500 block">
-                                                Sewing Acc. Update
-                                              </span>
-                                              <span
-                                                className={`font-bold whitespace-normal break-words block ${
-                                                  readiness.sewingOk ? 'text-emerald-800' : 'text-rose-800'
-                                                }`}
-                                              >
-                                                {sewingText}
-                                              </span>
-                                            </div>
-
-                                            <div
-                                              className={`p-2 rounded border ${
-                                                expandedReadiness?.field === 'finishing'
-                                                  ? 'bg-white border-slate-400 shadow-2xs'
-                                                  : 'bg-white/70 border-slate-200'
-                                              }`}
-                                            >
-                                              <span className="text-[10px] font-bold uppercase text-slate-500 block">
-                                                Finishing Acc. Update
-                                              </span>
-                                              <span
-                                                className={`font-bold whitespace-normal break-words block ${
-                                                  readiness.finishingOk ? 'text-emerald-800' : 'text-rose-800'
-                                                }`}
-                                              >
-                                                {finishingText}
-                                              </span>
-                                            </div>
+                                              {finishingText}
+                                            </span>
                                           </div>
                                         </div>
-                                      )}
-                                    </>
-                                  );
-                                })()}
+                                      </div>
+                                    )}
+                                  </div>
+                                </div>
                               </div>
-                            </div>
-                          </div>
-                        );
-                      })}
+                            );
+                          })}
+
+                          {!q && filteredQueue.length > 6 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedLineCards((prev) => ({
+                                  ...prev,
+                                  [lineName]: !prev[lineName],
+                                }))
+                              }
+                              className="w-full py-2.5 px-3 rounded-lg border border-slate-300 bg-white hover:bg-slate-100 text-xs font-extrabold text-slate-800 flex items-center justify-center gap-1.5 cursor-pointer transition"
+                            >
+                              {isLineExpanded ? (
+                                <>
+                                  <ChevronUp size={14} />
+                                  <span>Show Top 6 POs</span>
+                                </>
+                              ) : (
+                                <>
+                                  <ChevronDown size={14} />
+                                  <span>Show All {filteredQueue.length} POs (+{hiddenCount} more queued)</span>
+                                </>
+                              )}
+                            </button>
+                          )}
+                        </>
+                      )}
                     </div>
                   </div>
                 );
@@ -2279,130 +2477,162 @@ export default function App() {
                 <table className="w-full text-left border-collapse border border-slate-300">
                   <thead className="bg-slate-100 text-slate-800 text-xs uppercase font-extrabold">
                     <tr>
-                      <th className="p-3.5 border border-slate-300">Sewing Line</th>
-                      <th className="p-3.5 border border-slate-300">Queue & Status</th>
-                      <th className="p-3.5 border border-slate-300">Buyer</th>
-                      <th className="p-3.5 border border-slate-300">PO Number</th>
-                      <th className="p-3.5 border border-slate-300">Style & File No</th>
-                      <th className="p-3.5 border border-slate-300">Item</th>
-                      <th className="p-3.5 border border-slate-300 text-right">DZN</th>
-                      <th className="p-3.5 border border-slate-300">Ship Date</th>
-                      <th className="p-3.5 border border-slate-300">Fabric</th>
-                      <th className="p-3.5 border border-slate-300">Sewing Acc</th>
-                      <th className="p-3.5 border border-slate-300">Finishing Acc</th>
-                      <th className="p-3.5 border border-slate-300 text-center">Action</th>
+                      <th className="p-3 border border-slate-300">Sewing Line</th>
+                      <th className="p-3 border border-slate-300">Serial &amp; Status</th>
+                      <th className="p-3 border border-slate-300">Buyer</th>
+                      <th className="p-3 border border-slate-300">PO Number</th>
+                      <th className="p-3 border border-slate-300">Style &amp; File No</th>
+                      <th className="p-3 border border-slate-300">Item</th>
+                      <th className="p-3 border border-slate-300 text-right whitespace-nowrap">Plan Qty</th>
+                      <th className="p-3 border border-slate-300 text-right whitespace-nowrap bg-emerald-50 text-emerald-950">Sewing Qty</th>
+                      <th className="p-3 border border-slate-300 text-right whitespace-nowrap bg-indigo-50 text-indigo-950">Balance QTY</th>
+                      <th className="p-3 border border-slate-300">Ship Date</th>
+                      <th className="p-3 border border-slate-300">Fabric</th>
+                      <th className="p-3 border border-slate-300">Sewing Acc</th>
+                      <th className="p-3 border border-slate-300">Finishing Acc</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-300 text-[13px]">
                     {displayedLineNames.map(lineName => {
-                      const allocatedKeys = lineAllocations[lineName] || [];
-                      const orders = allocatedKeys.map(k => getOrderFromKey(k)).filter(Boolean);
+                      const fullQueue = lineWiseQueues[lineName] || [];
+                      const q = globalFilter.trim().toLowerCase();
+                      const queue = q
+                        ? fullQueue.filter((entry) => {
+                            const r = entry.planRow;
+                            if (
+                              lineName.toLowerCase().includes(q) ||
+                              r.poNo.toLowerCase().includes(q) ||
+                              r.style.toLowerCase().includes(q) ||
+                              r.buyer.toLowerCase().includes(q) ||
+                              r.item.toLowerCase().includes(q) ||
+                              r.fileNo.toLowerCase().includes(q) ||
+                              r.remarks.toLowerCase().includes(q) ||
+                              r.shareLine.toLowerCase().includes(q)
+                            ) {
+                              return true;
+                            }
+                            if (entry.matchedOrder) {
+                              return Object.entries(entry.matchedOrder).some(([k, v]) => {
+                                if (k.startsWith('_')) return false;
+                                return String(v ?? '').toLowerCase().includes(q);
+                              });
+                            }
+                            return false;
+                          })
+                        : fullQueue;
 
-                      if (orders.length === 0) {
+                      if (queue.length === 0) {
                         return (
                           <tr key={lineName} className="hover:bg-slate-50">
                             <td className="p-3.5 font-extrabold text-slate-900 border border-slate-300 bg-slate-50">
                               {lineName}
                             </td>
-                            <td colSpan={10} className="p-3.5 text-slate-500 text-xs border border-slate-300">
-                              No upcoming POs assigned yet.
-                            </td>
-                            <td className="p-3.5 text-center border border-slate-300">
-                              <button
-                                onClick={() => {
-                                  if (!requireAuthorization(lineName)) return;
-                                  setEditingLine(lineName);
-                                  setLineModalSearch('');
-                                  setLineModalBuyerFilter('ALL');
-                                }}
-                                className="px-3 py-1.5 rounded-lg bg-amber-500 text-slate-950 text-xs font-extrabold hover:bg-amber-400 cursor-pointer inline-flex items-center gap-1 border border-amber-600"
-                              >
-                                {isAuthorized ? null : <Lock size={11} />}
-                                <span>Manage</span>
-                              </button>
+                            <td colSpan={12} className="p-3.5 text-slate-500 text-xs border border-slate-300">
+                              No running or queued POs scheduled in Sewing Planning.
                             </td>
                           </tr>
                         );
                       }
 
-                      return orders.map((order, oIdx) => {
-                        const readiness = checkOrderReadiness(order);
+                      const runningCount = queue.filter((item) => item.isRunning).length;
+
+                      return queue.map((item, oIdx) => {
+                        const { planRow, matchedOrder, readiness, isRunning, statusCategory, statusLabel, serialNo, isSharedLine } = item;
                         return (
-                          <tr key={`${lineName}_${oIdx}`} className={oIdx === 0 ? 'bg-amber-50/40' : 'hover:bg-slate-50'}>
+                          <tr
+                            key={`${lineName}_${planRow.id}_${serialNo}`}
+                            className={isRunning ? 'bg-amber-50/45' : 'hover:bg-slate-50'}
+                          >
                             {oIdx === 0 && (
                               <td
-                                rowSpan={orders.length}
+                                rowSpan={queue.length}
                                 className="p-3.5 font-extrabold text-slate-900 border border-slate-300 bg-slate-50 align-top"
                               >
                                 <div className="sticky top-2">
                                   <span className="text-base font-extrabold block">{lineName}</span>
-                                  <span className="text-xs font-mono font-bold text-slate-600 block mb-2.5">{orders.length}/5 POs</span>
-                                  <button
-                                    onClick={() => {
-                                      if (!requireAuthorization(lineName)) return;
-                                      setEditingLine(lineName);
-                                      setLineModalSearch('');
-                                      setLineModalBuyerFilter('ALL');
-                                    }}
-                                    className="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 text-xs font-extrabold cursor-pointer inline-flex items-center gap-1 border border-amber-600"
-                                  >
-                                    {isAuthorized ? null : <Lock size={11} />}
-                                    <span>Manage</span>
-                                  </button>
+                                  <span className="text-xs font-mono font-bold text-slate-600 block">
+                                    {queue.length} POs
+                                  </span>
+                                  <span className="text-[11px] font-bold text-amber-800 block mt-0.5">
+                                    {runningCount} Running
+                                  </span>
                                 </div>
                               </td>
                             )}
 
-                            <td className="p-3.5 text-xs font-bold border border-slate-300 whitespace-nowrap">
+                            <td className="p-3 text-xs font-bold border border-slate-300 whitespace-nowrap">
                               <div className="flex flex-col gap-1.5 items-start">
-                                <span className={`px-2 py-0.5 rounded font-mono border ${oIdx === 0 ? 'bg-amber-500 text-slate-950 border-amber-600 font-extrabold' : 'bg-slate-100 text-slate-800 border-slate-300'}`}>
-                                  #{oIdx + 1} {oIdx === 0 && '(Active)'}
+                                <span
+                                  className={`px-2 py-0.5 rounded font-mono border ${
+                                    isRunning
+                                      ? 'bg-amber-500 text-slate-950 border-amber-600 font-extrabold'
+                                      : statusCategory === 'file_not_receive'
+                                        ? 'bg-rose-100 text-rose-900 border-rose-300'
+                                        : 'bg-slate-100 text-slate-800 border-slate-300'
+                                  }`}
+                                >
+                                  #{serialNo} · {statusLabel}
                                 </span>
-                                {readiness.isReady ? (
-                                  <span className="text-xs font-extrabold text-emerald-950 bg-emerald-100 border border-emerald-400 px-2 py-0.5 rounded whitespace-nowrap flex items-center gap-1">
-                                    <CheckCircle2 size={11} className="text-emerald-700 shrink-0" />
-                                    Ready for Sewing
-                                  </span>
+                                {matchedOrder ? (
+                                  readiness.isReady ? (
+                                    <span className="text-xs font-extrabold text-emerald-950 bg-emerald-100 border border-emerald-400 px-2 py-0.5 rounded whitespace-nowrap flex items-center gap-1">
+                                      <CheckCircle2 size={11} className="text-emerald-700 shrink-0" />
+                                      Ready for Sewing
+                                    </span>
+                                  ) : (
+                                    <span className="text-xs font-bold text-amber-950 bg-amber-50 border border-amber-300 px-2 py-0.5 rounded whitespace-nowrap flex items-center gap-1">
+                                      <AlertCircle size={11} className="text-amber-700 shrink-0" />
+                                      Pending Material
+                                    </span>
+                                  )
                                 ) : (
-                                  <span className="text-xs font-bold text-amber-950 bg-amber-50 border border-amber-300 px-2 py-0.5 rounded whitespace-nowrap flex items-center gap-1">
-                                    <AlertCircle size={11} className="text-amber-700 shrink-0" />
-                                    Pending
+                                  <span className="text-[11px] font-semibold text-slate-600 bg-slate-100 border border-slate-300 px-2 py-0.5 rounded">
+                                    Buyer Sheet Pending
                                   </span>
                                 )}
                               </div>
                             </td>
-                            <td className="p-3.5 text-xs font-extrabold text-blue-900 border border-slate-300 whitespace-nowrap">
-                              {order._tabSource || '-'}
+                            <td className="p-3 text-xs font-extrabold text-blue-900 border border-slate-300 whitespace-nowrap">
+                              <div>{planRow.buyer || matchedOrder?._tabSource || '-'}</div>
+                              {isSharedLine && (
+                                <span className="mt-1 inline-block text-[10px] font-mono font-bold bg-indigo-50 text-indigo-900 border border-indigo-300 px-1.5 py-0.5 rounded">
+                                  Share: {planRow.shareLine}
+                                </span>
+                              )}
                             </td>
-                            <td className="p-3.5 font-extrabold font-mono text-slate-950 border border-slate-300 whitespace-nowrap">
-                              {order['PO'] || '-'}
+                            <td className="p-3 font-extrabold font-mono text-slate-950 border border-slate-300 whitespace-nowrap">
+                              {planRow.poNo || '-'}
                             </td>
-                            <td className="p-3.5 border border-slate-300">
-                              <div className="font-bold text-slate-900 leading-tight">{order['STYLE'] || '-'}</div>
-                              {order['File No'] && (
+                            <td className="p-3 border border-slate-300">
+                              <div className="font-bold text-slate-900 leading-tight">{planRow.style || '-'}</div>
+                              {planRow.fileNo && (
                                 <div className="text-xs font-bold text-slate-700 mt-1 bg-slate-100 px-2 py-0.5 rounded border border-slate-300 w-fit font-mono">
-                                  File: {order['File No']}
+                                  File: {planRow.fileNo}
                                 </div>
                               )}
                             </td>
-                            <td className="p-3.5 font-medium text-slate-800 border border-slate-300">{order['ITEM'] || '-'}</td>
-                            <td className="p-3.5 text-right font-extrabold font-mono text-indigo-800 border border-slate-300 whitespace-nowrap">
-                              {order['DZN'] || '-'}
+                            <td className="p-3 font-medium text-slate-800 border border-slate-300">{planRow.item || '-'}</td>
+                            <td className="p-3 text-right font-extrabold font-mono text-slate-900 border border-slate-300 whitespace-nowrap">
+                              <div>{planRow.qtyPcs.toLocaleString()}</div>
+                              <div className="text-[10px] font-normal text-slate-500">{planRow.qtyDz} DZN</div>
                             </td>
-                            <td className="p-3.5 font-mono font-semibold text-slate-800 border border-slate-300 whitespace-nowrap">
-                              {order['SHIP DATE'] || '-'}
+                            <td className="p-3 text-right font-extrabold font-mono text-emerald-900 bg-emerald-50/40 border border-slate-300 whitespace-nowrap">
+                              {planRow.sewing.toLocaleString()}
                             </td>
-                            <td className="p-3.5 border border-slate-300">{getStatusPill(order['Fabric Update'])}</td>
-                            <td className="p-3.5 border border-slate-300">{getStatusPill(order['Sewing Acc. Update'])}</td>
-                            <td className="p-3.5 border border-slate-300">{getStatusPill(order['Finishing Acc. Update'])}</td>
-                            <td className="p-3.5 text-center border border-slate-300">
-                              <button
-                                onClick={() => removePoFromLine(lineName, order._uniqueKey)}
-                                className="p-1.5 rounded-lg border border-rose-300 text-rose-600 hover:bg-rose-50 cursor-pointer"
-                                title="Remove from line"
-                              >
-                                <X size={15} />
-                              </button>
+                            <td className={`p-3 text-right font-extrabold font-mono border border-slate-300 whitespace-nowrap ${planRow.bls < 0 ? 'text-rose-800 bg-rose-50/40' : 'text-indigo-900 bg-indigo-50/40'}`}>
+                              {planRow.bls.toLocaleString()}
+                            </td>
+                            <td className="p-3 font-mono font-semibold text-slate-800 border border-slate-300 whitespace-nowrap">
+                              {planRow.shipDate || 'TBA'}
+                            </td>
+                            <td className="p-3 border border-slate-300">
+                              {matchedOrder ? getStatusPill(matchedOrder['Fabric Update']) : <span className="text-slate-400 text-xs">-</span>}
+                            </td>
+                            <td className="p-3 border border-slate-300">
+                              {matchedOrder ? getStatusPill(matchedOrder['Sewing Acc. Update']) : <span className="text-slate-400 text-xs">-</span>}
+                            </td>
+                            <td className="p-3 border border-slate-300">
+                              {matchedOrder ? getStatusPill(matchedOrder['Finishing Acc. Update']) : <span className="text-slate-400 text-xs">-</span>}
                             </td>
                           </tr>
                         );

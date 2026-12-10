@@ -1,10 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   Calendar,
   CheckCircle2,
   ClipboardCheck,
-  Clock,
   Edit3,
   Factory,
   FileSpreadsheet,
@@ -12,8 +10,8 @@ import {
   Filter,
   Lock,
   Plus,
+  Radio,
   RefreshCw,
-  RotateCcw,
   Search,
   Share2,
   ShieldCheck,
@@ -25,30 +23,35 @@ import {
 } from 'lucide-react';
 import {
   LineFollowUpMeta,
+  PLANNING_LOCAL_STORAGE_KEY,
   PlanningRow,
+  SEWING_PLANNING_SPREADSHEET_ID,
   SewingPlanDocument,
   exportPlanningExcel,
   exportPlanningPdf,
+  fetchLiveSewingPlanFromGoogleSheet,
   formatLineLabel,
   getLinePalette,
+  getRowParticipatingLines,
   getRowStatusCategory,
   normalizeBuyerName,
-  parsePlanningCsvText,
   parsePlanningFile,
   recalculatePlanningRow,
 } from '../utils/planningParser';
-import { saveSewingPlanToFirestore, subscribeToSewingPlan } from '../firebase';
+import { saveSewingPlanToFirestore } from '../firebase';
 
-const DEFAULT_PLAN_CSV_URL = '/assets/aistudio/3_4e076d99.PRODUCTION_PLANNING_06-12-2026';
-const PLANNING_LOCAL_STORAGE_KEY = 'felix_sewing_plan_id926_v1';
+const AUTO_SYNC_INTERVAL_MS = 15000;
 
 interface SewingPlanningTabProps {
   isAuthorized: boolean;
   onRequestAuth: () => void;
   onLockAuth: () => void;
+  isAutoRefreshEnabled?: boolean;
+  externalPlanDoc?: SewingPlanDocument | null;
+  onPlanDocChange?: (doc: SewingPlanDocument) => void;
 }
 
-type PlanningSubView = 'schedule' | 'summary' | 'alerts';
+type PlanningSubView = 'schedule' | 'summary';
 type StatusFilterValue =
   | 'ALL'
   | 'running'
@@ -56,8 +59,7 @@ type StatusFilterValue =
   | 'ready_inspection'
   | 'waiting_ship'
   | 'file_not_receive'
-  | 'queued'
-  | 'delayed';
+  | 'queued';
 
 const REMARKS_OPTIONS = [
   '',
@@ -97,8 +99,14 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
   isAuthorized,
   onRequestAuth,
   onLockAuth,
+  isAutoRefreshEnabled = true,
+  externalPlanDoc,
+  onPlanDocChange,
 }) => {
   const [planDoc, setPlanDoc] = useState<SewingPlanDocument | null>(() => {
+    if (externalPlanDoc && Array.isArray(externalPlanDoc.rows) && externalPlanDoc.rows.length > 0) {
+      return externalPlanDoc;
+    }
     try {
       const cached = localStorage.getItem(PLANNING_LOCAL_STORAGE_KEY);
       if (cached) {
@@ -114,7 +122,12 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
   });
 
   const [isLoading, setIsLoading] = useState<boolean>(!planDoc);
+  const [isSyncingSheet, setIsSyncingSheet] = useState<boolean>(false);
   const [isSavingCloud, setIsSavingCloud] = useState<boolean>(false);
+  const [autoSyncOn, setAutoSyncOn] = useState<boolean>(true);
+  const [lastLiveSyncedAt, setLastLiveSyncedAt] = useState<string | null>(
+    () => planDoc?.updatedAt || null
+  );
   const [cloudSyncedAt, setCloudSyncedAt] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
 
@@ -137,88 +150,89 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
   }>({ planTitle: '', planLastUpdate: '', qcPassUpdate: '' });
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const isFetchingRef = useRef<boolean>(false);
 
-  const loadBaselineCsv = useCallback(async (saveToCloud = false) => {
-    setIsLoading(true);
+  const syncFromGoogleSheet = useCallback(async (isSilent = false) => {
+    if (isFetchingRef.current) return;
+    isFetchingRef.current = true;
+    if (!isSilent) {
+      setIsSyncingSheet(true);
+      setNotice(null);
+    } else {
+      setIsSyncingSheet(true);
+    }
+
     try {
-      const res = await fetch(`${DEFAULT_PLAN_CSV_URL}?t=${Date.now()}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const csvText = await res.text();
-      const parsed = parsePlanningCsvText(csvText, 'ID-926 Production Planning (06-12-2026)');
-      setPlanDoc(parsed);
+      const liveDoc = await fetchLiveSewingPlanFromGoogleSheet(SEWING_PLANNING_SPREADSHEET_ID);
+      setPlanDoc(liveDoc);
+      onPlanDocChange?.(liveDoc);
+      const nowIso = liveDoc.updatedAt || new Date().toISOString();
+      setLastLiveSyncedAt(nowIso);
       try {
-        localStorage.setItem(PLANNING_LOCAL_STORAGE_KEY, JSON.stringify(parsed));
+        localStorage.setItem(PLANNING_LOCAL_STORAGE_KEY, JSON.stringify(liveDoc));
       } catch {
         // ignore storage quota errors
       }
-      if (saveToCloud) {
-        setIsSavingCloud(true);
-        await saveSewingPlanToFirestore(
-          {
-            planTitle: parsed.planTitle,
-            planLastUpdate: parsed.planLastUpdate,
-            qcPassUpdate: parsed.qcPassUpdate,
-            sourceName: parsed.sourceName,
-            linesMeta: parsed.linesMeta,
-            rows: parsed.rows,
-          },
-          'planner'
-        );
-        setCloudSyncedAt(new Date().toISOString());
-        setNotice({ type: 'success', text: 'ID-926 baseline planning sheet reloaded & synced to cloud.' });
+      if (!isSilent) {
+        setNotice({
+          type: 'success',
+          text: `Synced ${liveDoc.rows.length} rows live from Google Sheet (${SEWING_PLANNING_SPREADSHEET_ID.slice(0, 8)}…).`,
+        });
       }
     } catch (err) {
-      setNotice({
-        type: 'error',
-        text: `Failed to load planning sheet: ${err instanceof Error ? err.message : 'Unknown error'}`,
-      });
+      if (!isSilent || !planDoc) {
+        setNotice({
+          type: 'error',
+          text: `Failed to sync Google Sheet: ${err instanceof Error ? err.message : 'Network error'}`,
+        });
+      }
     } finally {
+      isFetchingRef.current = false;
       setIsLoading(false);
-      setIsSavingCloud(false);
+      setIsSyncingSheet(false);
     }
+  }, [planDoc, onPlanDocChange]);
+
+  // Immediate live load from Google Sheet on mount + real-time polling every 15 seconds + tab focus refresh
+  useEffect(() => {
+    syncFromGoogleSheet(Boolean(planDoc));
   }, []);
 
-  // Load baseline CSV on mount if not already cached, and subscribe to Firestore updates
   useEffect(() => {
-    if (!planDoc) {
-      loadBaselineCsv(false);
+    if (
+      externalPlanDoc &&
+      externalPlanDoc.updatedAt &&
+      externalPlanDoc.updatedAt !== planDoc?.updatedAt
+    ) {
+      setPlanDoc(externalPlanDoc);
+      setLastLiveSyncedAt(externalPlanDoc.updatedAt);
     }
+  }, [externalPlanDoc, planDoc?.updatedAt]);
 
-    const unsub = subscribeToSewingPlan(
-      (remote) => {
-        if (remote && Array.isArray(remote.rows) && remote.rows.length > 0) {
-          const hydrated: SewingPlanDocument = {
-            planTitle: remote.planTitle,
-            planLastUpdate: remote.planLastUpdate,
-            qcPassUpdate: remote.qcPassUpdate,
-            sourceName: remote.sourceName,
-            linesMeta: remote.linesMeta as Record<string, LineFollowUpMeta>,
-            rows: remote.rows as PlanningRow[],
-            updatedAt: remote.updatedAt,
-            updatedBy: remote.updatedBy,
-          };
-          setPlanDoc(hydrated);
-          setCloudSyncedAt(remote.updatedAt);
-          setIsLoading(false);
-          try {
-            localStorage.setItem(PLANNING_LOCAL_STORAGE_KEY, JSON.stringify(hydrated));
-          } catch {
-            // ignore
-          }
-        }
-      },
-      (err) => {
-        console.warn('Sewing plan subscription fallback to local/CSV:', err.message);
+  useEffect(() => {
+    if (!autoSyncOn || !isAutoRefreshEnabled) return;
+    const intervalId = setInterval(() => {
+      syncFromGoogleSheet(true);
+    }, AUTO_SYNC_INTERVAL_MS);
+
+    const handleVisibilityOrFocus = () => {
+      if (document.visibilityState === 'visible') {
+        syncFromGoogleSheet(true);
       }
-    );
+    };
+    window.addEventListener('focus', handleVisibilityOrFocus);
+    document.addEventListener('visibilitychange', handleVisibilityOrFocus);
 
     return () => {
-      if (unsub) unsub();
+      clearInterval(intervalId);
+      window.removeEventListener('focus', handleVisibilityOrFocus);
+      document.removeEventListener('visibilitychange', handleVisibilityOrFocus);
     };
-  }, []);
+  }, [autoSyncOn, isAutoRefreshEnabled, syncFromGoogleSheet]);
 
   const persistPlanChange = useCallback(async (updated: SewingPlanDocument, message?: string) => {
     setPlanDoc(updated);
+    onPlanDocChange?.(updated);
     try {
       localStorage.setItem(PLANNING_LOCAL_STORAGE_KEY, JSON.stringify(updated));
     } catch {
@@ -247,7 +261,7 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
     } finally {
       setIsSavingCloud(false);
     }
-  }, []);
+  }, [onPlanDocChange]);
 
   const handleUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -299,17 +313,14 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
 
     return planDoc.rows.filter((row) => {
       if (selectedLine !== 'ALL') {
-        const belongsDirectly = row.lineNo === selectedLine;
-        const belongsViaShare = row.sharedLinesList.includes(selectedLine);
-        if (!belongsDirectly && !belongsViaShare) return false;
+        const participating = getRowParticipatingLines(row);
+        if (!participating.includes(selectedLine)) return false;
       }
       if (selectedBuyer !== 'ALL' && row.buyer !== selectedBuyer) {
         return false;
       }
       if (statusFilter !== 'ALL') {
-        if (statusFilter === 'delayed') {
-          if (!(row.check !== null && row.check < 0 && row.bls > 0)) return false;
-        } else if (getRowStatusCategory(row) !== statusFilter) {
+        if (getRowStatusCategory(row) !== statusFilter) {
           return false;
         }
       }
@@ -335,7 +346,7 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
     });
   }, [planDoc, selectedLine, selectedBuyer, statusFilter, searchQuery]);
 
-  // KPI metrics (computed from filteredRows so filters reflect immediately, plus overall alert metrics)
+  // KPI metrics (computed from deduplicated filteredRows)
   const kpis = useMemo(() => {
     let totalPcs = 0;
     let totalDz = 0;
@@ -344,8 +355,8 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
     let totalDay = 0;
     let totalRunMonth = 0;
     let runningCount = 0;
-    let delayedCount = 0;
-    let fileMissingCount = 0;
+    let completeCount = 0;
+    let queuedCount = 0;
 
     filteredRows.forEach((r) => {
       totalPcs += r.qtyPcs;
@@ -356,8 +367,8 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
       totalRunMonth += r.runningMonth;
       const cat = getRowStatusCategory(r);
       if (cat === 'running') runningCount++;
-      if (cat === 'file_not_receive') fileMissingCount++;
-      if (r.check !== null && r.check < 0 && r.bls > 0) delayedCount++;
+      else if (cat === 'complete' || cat === 'ready_inspection' || cat === 'waiting_ship') completeCount++;
+      else queuedCount++;
     });
 
     const progressPct = totalPcs > 0 ? Math.min(100, Math.round((totalSewing / totalPcs) * 100)) : 0;
@@ -371,13 +382,13 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
       totalDay,
       totalRunMonth,
       runningCount,
-      delayedCount,
-      fileMissingCount,
+      completeCount,
+      queuedCount,
       progressPct,
     };
   }, [filteredRows]);
 
-  // Group rows by Line 01..15 for schedule view
+  // Group rows by Line 01..15 for schedule view — shared rows (e.g. Share "2,5") appear in BOTH lines' data tables
   const lineGroups = useMemo(() => {
     if (!planDoc) return [];
     const lineNumbers =
@@ -387,27 +398,29 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
 
     return lineNumbers.map((lineNo) => {
       const directRows = filteredRows.filter((r) => r.lineNo === lineNo);
-      const sharedRows = filteredRows.filter(
-        (r) => r.lineNo !== lineNo && r.sharedLinesList.includes(lineNo)
+      const sharedInRows = filteredRows.filter(
+        (r) => r.lineNo !== lineNo && getRowParticipatingLines(r).includes(lineNo)
       );
+      const lineRows = [...directRows, ...sharedInRows];
+
       const meta = planDoc.linesMeta[String(lineNo)] || {
         lineNo,
         lineLabel: formatLineLabel(lineNo),
         sewingFollowUp: '',
         cuttingFollowUp: '',
       };
-      const allForStats = directRows.length > 0 ? directRows : [];
-      const qtyPcs = allForStats.reduce((s, r) => s + r.qtyPcs, 0);
-      const sewing = allForStats.reduce((s, r) => s + r.sewing, 0);
-      const bls = allForStats.reduce((s, r) => s + r.bls, 0);
-      const day = allForStats.reduce((s, r) => s + r.day, 0);
-      const runMonth = allForStats.reduce((s, r) => s + r.runningMonth, 0);
+      const qtyPcs = lineRows.reduce((s, r) => s + r.qtyPcs, 0);
+      const sewing = lineRows.reduce((s, r) => s + r.sewing, 0);
+      const bls = lineRows.reduce((s, r) => s + r.bls, 0);
+      const day = lineRows.reduce((s, r) => s + r.day, 0);
+      const runMonth = lineRows.reduce((s, r) => s + r.runningMonth, 0);
 
       return {
         lineNo,
         meta,
-        directRows,
-        sharedRows,
+        lineRows,
+        directCount: directRows.length,
+        sharedInCount: sharedInRows.length,
         qtyPcs,
         sewing,
         bls,
@@ -431,14 +444,13 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
         sewing: number;
         bls: number;
         day: number;
-        delayedCount: number;
       }
     >();
 
     for (let i = 1; i <= 15; i++) {
       const meta = planDoc.linesMeta[String(i)];
       const owner = meta?.sewingFollowUp || 'Unassigned';
-      const lineRows = planDoc.rows.filter((r) => r.lineNo === i);
+      const lineRows = planDoc.rows.filter((r) => getRowParticipatingLines(r).includes(i));
       if (!map.has(owner)) {
         map.set(owner, {
           owner,
@@ -449,7 +461,6 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
           sewing: 0,
           bls: 0,
           day: 0,
-          delayedCount: 0,
         });
       }
       const entry = map.get(owner)!;
@@ -457,7 +468,6 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
       lineRows.forEach((r) => {
         entry.poCount++;
         if (getRowStatusCategory(r) === 'running') entry.runningCount++;
-        if (r.check !== null && r.check < 0 && r.bls > 0) entry.delayedCount++;
         entry.qtyPcs += r.qtyPcs;
         entry.sewing += r.sewing;
         entry.bls += r.bls;
@@ -607,23 +617,13 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
     await persistPlanChange(updated, 'Updated planning header dates.');
   };
 
-  // Watchlist rows for Alerts view
-  const delayedRows = useMemo(() => {
-    if (!planDoc) return [];
-    return filteredRows
-      .filter((r) => r.check !== null && r.check < 0 && r.bls > 0)
-      .sort((a, b) => (a.check ?? 0) - (b.check ?? 0));
-  }, [planDoc, filteredRows]);
-
-  const fileMissingRows = useMemo(() => {
-    return filteredRows.filter((r) => getRowStatusCategory(r) === 'file_not_receive');
-  }, [filteredRows]);
-
   if (isLoading && !planDoc) {
     return (
       <div className="bg-white rounded-xl border border-slate-300 p-12 text-center space-y-3">
         <RefreshCw className="animate-spin mx-auto text-indigo-700" size={28} />
-        <p className="text-sm font-bold text-slate-800">Loading Daily Line-Wise Sewing Planning (ID-926)...</p>
+        <p className="text-sm font-bold text-slate-800">
+          Syncing Live Sewing Planning from Google Sheet...
+        </p>
       </div>
     );
   }
@@ -681,9 +681,14 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
                 <strong className="text-emerald-800">{planDoc?.qcPassUpdate || '-'}</strong>
               </span>
               <span>
-                Source:{' '}
-                <strong className="text-slate-800">{planDoc?.sourceName || 'ID-926'}</strong>
+                Sheet ID:{' '}
+                <strong className="font-mono text-slate-800">{SEWING_PLANNING_SPREADSHEET_ID.slice(0, 12)}…</strong>
               </span>
+              {lastLiveSyncedAt && (
+                <span className="text-teal-800 font-bold">
+                  Live Sync: {new Date(lastLiveSyncedAt).toLocaleTimeString()}
+                </span>
+              )}
               {isSavingCloud ? (
                 <span className="text-amber-700 font-bold inline-flex items-center gap-1">
                   <RefreshCw size={12} className="animate-spin" /> Syncing Cloud...
@@ -698,6 +703,32 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
 
           {/* Single-Line Actions */}
           <div className="flex items-center gap-2 flex-wrap">
+            <button
+              onClick={() => setAutoSyncOn((prev) => !prev)}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-extrabold border transition cursor-pointer whitespace-nowrap ${
+                autoSyncOn && isAutoRefreshEnabled
+                  ? 'bg-emerald-50 text-emerald-900 border-emerald-400'
+                  : 'bg-slate-100 text-slate-600 border-slate-300'
+              }`}
+              title="Toggle 15-second real-time Google Sheet auto-update"
+            >
+              <Radio
+                size={13}
+                className={autoSyncOn && isAutoRefreshEnabled ? 'text-emerald-600 animate-pulse' : 'text-slate-400'}
+              />
+              <span>{autoSyncOn && isAutoRefreshEnabled ? 'Live Auto (15s)' : 'Auto Paused'}</span>
+            </button>
+
+            <button
+              onClick={() => syncFromGoogleSheet(false)}
+              disabled={isSyncingSheet}
+              className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-extrabold bg-teal-700 hover:bg-teal-800 disabled:opacity-60 text-white transition cursor-pointer whitespace-nowrap"
+              title="Fetch latest updates from Google Sheet immediately"
+            >
+              <RefreshCw size={13} className={isSyncingSheet ? 'animate-spin' : ''} />
+              <span>{isSyncingSheet ? 'Syncing...' : 'Sync Sheet Now'}</span>
+            </button>
+
             {isAuthorized ? (
               <div className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold bg-emerald-50 text-emerald-900 border border-emerald-400 whitespace-nowrap">
                 <ShieldCheck size={14} className="text-emerald-700 shrink-0" />
@@ -758,21 +789,6 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
             >
               <FileText size={14} />
               <span>PDF</span>
-            </button>
-
-            <button
-              onClick={() => {
-                if (!isAuthorized) {
-                  onRequestAuth();
-                  return;
-                }
-                loadBaselineCsv(true);
-              }}
-              className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-xs font-bold bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 transition cursor-pointer whitespace-nowrap"
-              title="Reload original ID-926 CSV sheet"
-            >
-              <RotateCcw size={13} />
-              <span>Reload ID-926</span>
             </button>
           </div>
         </div>
@@ -851,22 +867,22 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
           </div>
         </div>
 
-        <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-rose-300 flex items-center justify-between gap-2">
+        <div className="bg-white p-3.5 sm:p-4 rounded-xl border border-slate-300 flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <p className="text-[10px] sm:text-xs font-bold text-rose-800 uppercase tracking-wider truncate">
-              Alerts &amp; Delays
+            <p className="text-[10px] sm:text-xs font-bold text-slate-500 uppercase tracking-wider truncate">
+              PO Status Summary
             </p>
-            <p className="text-lg sm:text-2xl font-extrabold text-rose-900 font-mono tabular-nums mt-0.5 truncate">
-              {kpis.delayedCount}
-              <span className="text-xs font-semibold text-rose-700 ml-1">Check &lt; 0</span>
+            <p className="text-lg sm:text-2xl font-extrabold text-indigo-900 font-mono tabular-nums mt-0.5 truncate">
+              {kpis.runningCount}
+              <span className="text-xs font-semibold text-indigo-700 ml-1">Running</span>
             </p>
             <p className="text-[11px] font-semibold text-slate-600 mt-0.5 truncate">
-              File Missing: <span className="font-mono font-bold text-rose-800">{kpis.fileMissingCount}</span> · Running:{' '}
-              <span className="font-mono font-bold text-amber-800">{kpis.runningCount}</span>
+              Complete/Ready: <span className="font-mono font-bold text-emerald-800">{kpis.completeCount}</span> · Queue:{' '}
+              <span className="font-mono font-bold text-slate-800">{kpis.queuedCount}</span>
             </p>
           </div>
-          <div className="h-10 w-10 rounded-lg bg-rose-50 text-rose-700 border border-rose-300 flex items-center justify-center shrink-0">
-            <AlertTriangle size={19} />
+          <div className="h-10 w-10 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-300 flex items-center justify-center shrink-0">
+            <CheckCircle2 size={19} />
           </div>
         </div>
       </div>
@@ -895,17 +911,6 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
               }`}
             >
               Daily Target &amp; Follow-Up Summary
-            </button>
-            <button
-              onClick={() => setSubView('alerts')}
-              className={`px-3 py-1.5 rounded-md text-xs font-extrabold whitespace-nowrap cursor-pointer transition flex items-center gap-1.5 ${
-                subView === 'alerts'
-                  ? 'bg-rose-700 text-white'
-                  : 'text-rose-800 hover:bg-rose-50'
-              }`}
-            >
-              <AlertTriangle size={13} />
-              <span>Delay &amp; File Watchlist ({delayedRows.length + fileMissingRows.length})</span>
             </button>
           </div>
 
@@ -956,7 +961,6 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
                 <option value="waiting_ship">Waiting For Ship</option>
                 <option value="queued">Queued / Scheduled</option>
                 <option value="file_not_receive">File Not Receive</option>
-                <option value="delayed">Delayed (Check &lt; 0)</option>
               </select>
             </div>
           </div>
@@ -977,7 +981,7 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
           {Array.from({ length: 15 }, (_, i) => i + 1).map((lineNo) => {
             const directCount = (planDoc?.rows || []).filter((r) => r.lineNo === lineNo).length;
             const sharedCount = (planDoc?.rows || []).filter(
-              (r) => r.lineNo !== lineNo && r.sharedLinesList.includes(lineNo)
+              (r) => r.lineNo !== lineNo && getRowParticipatingLines(r).includes(lineNo)
             ).length;
             const active = selectedLine === lineNo;
             return (
@@ -996,8 +1000,7 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
                     active ? 'bg-indigo-900 text-white' : 'bg-slate-100 text-slate-700'
                   }`}
                 >
-                  {directCount}
-                  {sharedCount > 0 ? `+${sharedCount}` : ''}
+                  {directCount + sharedCount}
                 </span>
               </button>
             );
@@ -1008,7 +1011,7 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
       {/* VIEW 1: LINE-WISE SCHEDULE */}
       {subView === 'schedule' && (
         <div className="space-y-4">
-          {lineGroups.map(({ lineNo, meta, directRows, sharedRows, qtyPcs, sewing, bls, day }) => {
+          {lineGroups.map(({ lineNo, meta, lineRows, sharedInCount, qtyPcs, sewing, bls, day }) => {
             const palette = getLinePalette(lineNo);
             const pct = qtyPcs > 0 ? Math.min(100, Math.round((sewing / qtyPcs) * 100)) : 0;
 
@@ -1032,10 +1035,16 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
                     <span className="text-xs font-bold opacity-90">
                       Cutting: <span>{meta.cuttingFollowUp || '-'}</span>
                     </span>
+                    {sharedInCount > 0 && (
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/15 border border-white/25 text-[11px] font-bold">
+                        <Share2 size={11} />
+                        Includes {sharedInCount} Shared
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-3 text-xs font-mono font-bold">
-                    <span>POs: {directRows.length}</span>
+                    <span>POs: {lineRows.length}</span>
                     <span>Plan: {qtyPcs.toLocaleString()}</span>
                     <span>Done: {sewing.toLocaleString()} ({pct}%)</span>
                     <span>Bls: {bls.toLocaleString()}</span>
@@ -1045,29 +1054,9 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
                   </div>
                 </div>
 
-                {/* Shared Capacity Notice (e.g. Line 07 sharing Line 06 orders) */}
-                {sharedRows.length > 0 && (
-                  <div className="px-3.5 py-2 bg-indigo-50 border-b border-indigo-200 text-xs text-indigo-950 flex flex-wrap items-center gap-2">
-                    <span className="font-extrabold inline-flex items-center gap-1">
-                      <Share2 size={13} className="text-indigo-700" />
-                      Shared Line Orders Running on {formatLineLabel(lineNo)}:
-                    </span>
-                    {sharedRows.map((sr) => (
-                      <span
-                        key={sr.id}
-                        className="px-2 py-0.5 rounded bg-white border border-indigo-300 font-semibold"
-                      >
-                        From L{String(sr.lineNo).padStart(2, '0')}: PO <strong>{sr.poNo}</strong> ({sr.style}) · Share [{sr.shareLine}] · Done {sr.sewing.toLocaleString()}/{sr.qtyPcs.toLocaleString()}
-                      </span>
-                    ))}
-                  </div>
-                )}
-
-                {directRows.length === 0 ? (
+                {lineRows.length === 0 ? (
                   <div className="px-4 py-5 text-xs font-semibold text-slate-500 text-center">
-                    {sharedRows.length > 0
-                      ? `No standalone POs under ${formatLineLabel(lineNo)} — operating as shared capacity for the POs listed above.`
-                      : `No matching planned orders on ${formatLineLabel(lineNo)}.`}
+                    No matching planned orders on {formatLineLabel(lineNo)}.
                   </div>
                 ) : (
                   <>
@@ -1098,16 +1087,18 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
                           </tr>
                         </thead>
                         <tbody>
-                          {directRows.map((row, idx) => {
+                          {lineRows.map((row, idx) => {
                             const rowPct =
                               row.qtyPcs > 0
                                 ? Math.min(100, Math.round((row.sewing / row.qtyPcs) * 100))
                                 : 0;
                             const isDelayed = row.check !== null && row.check < 0 && row.bls > 0;
+                            const isSharedFromOtherLine = row.lineNo !== lineNo;
+                            const participating = getRowParticipatingLines(row);
                             const rowTone = idx % 2 === 0 ? palette.rowBg : palette.rowAltBg;
 
                             return (
-                              <tr key={row.id} className={`${rowTone} hover:bg-amber-50/60 transition-colors`}>
+                              <tr key={`${lineNo}_${row.id}`} className={`${rowTone} hover:bg-amber-50/60 transition-colors`}>
                                 <td className="border border-slate-300 px-2 py-1.5 font-mono font-bold text-slate-900 whitespace-nowrap">
                                   {row.fileNo || <span className="text-rose-600">-</span>}
                                 </td>
@@ -1140,15 +1131,22 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
                                   </div>
                                 </td>
                                 <td className="border border-slate-300 px-2 py-1.5 text-center font-mono font-bold whitespace-nowrap">
-                                  <span
-                                    className={`px-1.5 py-0.5 rounded border ${
-                                      row.sharedLinesList.length > 1
-                                        ? 'bg-indigo-100 text-indigo-950 border-indigo-300'
-                                        : 'bg-white text-slate-700 border-slate-300'
-                                    }`}
-                                  >
-                                    {row.shareLine}
-                                  </span>
+                                  <div className="inline-flex flex-col items-center gap-0.5">
+                                    <span
+                                      className={`px-1.5 py-0.5 rounded border ${
+                                        participating.length > 1
+                                          ? 'bg-indigo-100 text-indigo-950 border-indigo-300'
+                                          : 'bg-white text-slate-700 border-slate-300'
+                                      }`}
+                                    >
+                                      {row.shareLine}
+                                    </span>
+                                    {isSharedFromOtherLine && (
+                                      <span className="text-[9px] font-extrabold text-indigo-700">
+                                        Shared (L{String(row.lineNo).padStart(2, '0')})
+                                      </span>
+                                    )}
+                                  </div>
                                 </td>
                                 <td className="border border-slate-300 px-2 py-1.5 text-right font-mono font-bold text-slate-800 tabular-nums">
                                   {row.hTarget}
@@ -1233,12 +1231,13 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
 
                     {/* Mobile Card Stack */}
                     <div className="md:hidden divide-y divide-slate-200">
-                      {directRows.map((row) => {
+                      {lineRows.map((row) => {
                         const rowPct =
                           row.qtyPcs > 0 ? Math.min(100, Math.round((row.sewing / row.qtyPcs) * 100)) : 0;
                         const isDelayed = row.check !== null && row.check < 0 && row.bls > 0;
+                        const isSharedFromOtherLine = row.lineNo !== lineNo;
                         return (
-                          <div key={row.id} className="p-3 space-y-2">
+                          <div key={`mob_${lineNo}_${row.id}`} className="p-3 space-y-2">
                             <div className="flex items-start justify-between gap-2">
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5 flex-wrap">
@@ -1249,6 +1248,11 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
                                   <span className="font-mono font-extrabold text-xs text-indigo-950">
                                     PO {row.poNo || 'TBA'}
                                   </span>
+                                  {isSharedFromOtherLine && (
+                                    <span className="px-1.5 py-0.5 rounded bg-indigo-100 text-indigo-900 border border-indigo-300 font-mono text-[10px] font-extrabold">
+                                      Share {row.shareLine} (L{String(row.lineNo).padStart(2, '0')})
+                                    </span>
+                                  )}
                                 </div>
                                 <p className="font-bold text-xs text-slate-900 mt-1">{row.style}</p>
                                 <p className="text-[11px] text-slate-600">{row.item}</p>
@@ -1330,11 +1334,9 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
                         </p>
                       </div>
                     </div>
-                    {owner.delayedCount > 0 && (
-                      <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-900 border border-rose-300 text-[11px] font-extrabold font-mono">
-                        {owner.delayedCount} Delay
-                      </span>
-                    )}
+                    <span className="px-2 py-0.5 rounded bg-indigo-50 text-indigo-900 border border-indigo-200 text-[11px] font-extrabold font-mono">
+                      {owner.poCount} POs
+                    </span>
                   </div>
 
                   <div className="grid grid-cols-2 gap-2 text-xs font-mono">
@@ -1380,16 +1382,16 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
                     <th className="border border-slate-300 px-3 py-2 text-right">Today QC</th>
                     <th className="border border-slate-300 px-3 py-2 text-right">Prev Month</th>
                     <th className="border border-slate-300 px-3 py-2 text-right">Run Month</th>
-                    <th className="border border-slate-300 px-3 py-2 text-center">Delays</th>
                   </tr>
                 </thead>
                 <tbody>
                   {Array.from({ length: 15 }, (_, i) => i + 1).map((lineNo) => {
                     const palette = getLinePalette(lineNo);
                     const meta = planDoc.linesMeta[String(lineNo)];
-                    const lRows = planDoc.rows.filter((r) => r.lineNo === lineNo);
+                    const lRows = planDoc.rows.filter((r) =>
+                      getRowParticipatingLines(r).includes(lineNo)
+                    );
                     const running = lRows.filter((r) => getRowStatusCategory(r) === 'running').length;
-                    const delayed = lRows.filter((r) => r.check !== null && r.check < 0 && r.bls > 0).length;
                     const pcs = lRows.reduce((s, r) => s + r.qtyPcs, 0);
                     const sew = lRows.reduce((s, r) => s + r.sewing, 0);
                     const bls = lRows.reduce((s, r) => s + r.bls, 0);
@@ -1430,178 +1432,9 @@ export const SewingPlanningTab: React.FC<SewingPlanningTabProps> = ({
                         <td className="border border-slate-300 px-3 py-2 text-right font-mono font-bold tabular-nums">
                           {runM.toLocaleString()}
                         </td>
-                        <td className="border border-slate-300 px-3 py-2 text-center font-mono font-extrabold">
-                          {delayed > 0 ? (
-                            <span className="px-2 py-0.5 rounded bg-rose-100 text-rose-900 border border-rose-300">
-                              {delayed}
-                            </span>
-                          ) : (
-                            <span className="text-emerald-700">0</span>
-                          )}
-                        </td>
                       </tr>
                     );
                   })}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* VIEW 3: DELAY & FILE WATCHLIST */}
-      {subView === 'alerts' && (
-        <div className="space-y-4">
-          {/* Delayed Orders (Check < 0 with pending balance) */}
-          <div className="bg-white rounded-xl border-2 border-rose-400 overflow-hidden">
-            <div className="px-4 py-3 bg-rose-900 text-white flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <Clock size={17} />
-                <h3 className="text-sm font-extrabold">
-                  Behind Ship Date Alert (Check &lt; 0 Days &amp; Remaining Balance &gt; 0)
-                </h3>
-              </div>
-              <span className="font-mono text-xs font-extrabold px-2 py-0.5 rounded bg-white/15">
-                {delayedRows.length} POs
-              </span>
-            </div>
-            {delayedRows.length === 0 ? (
-              <div className="p-6 text-center text-xs font-bold text-emerald-800">
-                No active POs behind Ship Date in the current filter.
-              </div>
-            ) : (
-              <div className="overflow-x-auto">
-                <table className="w-full border-collapse text-xs text-left">
-                  <thead>
-                    <tr className="bg-rose-50 text-rose-950 font-extrabold uppercase text-[10px]">
-                      <th className="border border-slate-300 px-2.5 py-2">Line</th>
-                      <th className="border border-slate-300 px-2.5 py-2">Check</th>
-                      <th className="border border-slate-300 px-2.5 py-2">File</th>
-                      <th className="border border-slate-300 px-2.5 py-2">Buyer / PO</th>
-                      <th className="border border-slate-300 px-2.5 py-2">Style / Item</th>
-                      <th className="border border-slate-300 px-2.5 py-2 text-right">Balance</th>
-                      <th className="border border-slate-300 px-2.5 py-2">Ship Date</th>
-                      <th className="border border-slate-300 px-2.5 py-2">Ready Date</th>
-                      <th className="border border-slate-300 px-2.5 py-2">Sewing Lead</th>
-                      <th className="border border-slate-300 px-2.5 py-2">Remarks</th>
-                      <th className="border border-slate-300 px-2.5 py-2 text-center">Action</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {delayedRows.map((row) => (
-                      <tr key={row.id} className="hover:bg-rose-50/40">
-                        <td className="border border-slate-300 px-2.5 py-2 font-mono font-extrabold whitespace-nowrap">
-                          {row.lineLabel}
-                        </td>
-                        <td className="border border-slate-300 px-2.5 py-2 font-mono font-extrabold text-rose-800 whitespace-nowrap">
-                          {row.check}d
-                        </td>
-                        <td className="border border-slate-300 px-2.5 py-2 font-mono font-bold">
-                          {row.fileNo || '-'}
-                        </td>
-                        <td className="border border-slate-300 px-2.5 py-2 whitespace-nowrap">
-                          <span className="font-bold text-slate-900">{row.buyer}</span>
-                          <div className="font-mono font-extrabold text-indigo-950">{row.poNo}</div>
-                        </td>
-                        <td className="border border-slate-300 px-2.5 py-2 max-w-[240px]">
-                          <div className="font-bold text-slate-900 truncate">{row.style}</div>
-                          <div className="text-[11px] text-slate-600 truncate">{row.item}</div>
-                        </td>
-                        <td className="border border-slate-300 px-2.5 py-2 text-right font-mono font-extrabold text-rose-900 tabular-nums">
-                          {row.bls.toLocaleString()} / {row.qtyPcs.toLocaleString()}
-                        </td>
-                        <td className="border border-slate-300 px-2.5 py-2 font-mono font-bold text-rose-900 whitespace-nowrap">
-                          {row.shipDate}
-                        </td>
-                        <td className="border border-slate-300 px-2.5 py-2 whitespace-nowrap">
-                          {row.readyDate.replace(/^[A-Za-z]+,\s*/, '')}
-                        </td>
-                        <td className="border border-slate-300 px-2.5 py-2 font-semibold whitespace-nowrap">
-                          {planDoc?.linesMeta[String(row.lineNo)]?.sewingFollowUp || '-'}
-                        </td>
-                        <td className="border border-slate-300 px-2.5 py-2 whitespace-nowrap">
-                          <span className={`px-2 py-0.5 rounded border text-[11px] font-bold ${getStatusBadgeClasses(row)}`}>
-                            {getStatusLabel(row)}
-                          </span>
-                        </td>
-                        <td className="border border-slate-300 px-2.5 py-2 text-center">
-                          <button
-                            onClick={() => openEditModal(row)}
-                            className="px-2 py-1 rounded bg-white border border-slate-300 hover:bg-slate-900 hover:text-white font-bold text-[11px] cursor-pointer"
-                          >
-                            Update
-                          </button>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            )}
-          </div>
-
-          {/* File Not Receive Queue */}
-          <div className="bg-white rounded-xl border-2 border-amber-400 overflow-hidden">
-            <div className="px-4 py-3 bg-amber-800 text-white flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <AlertTriangle size={17} />
-                <h3 className="text-sm font-extrabold">File Not Receive Watchlist (Upcoming Queue)</h3>
-              </div>
-              <span className="font-mono text-xs font-extrabold px-2 py-0.5 rounded bg-white/15">
-                {fileMissingRows.length} POs
-              </span>
-            </div>
-            <div className="overflow-x-auto">
-              <table className="w-full border-collapse text-xs text-left">
-                <thead>
-                  <tr className="bg-amber-50 text-amber-950 font-extrabold uppercase text-[10px]">
-                    <th className="border border-slate-300 px-2.5 py-2">Line</th>
-                    <th className="border border-slate-300 px-2.5 py-2">Input Date</th>
-                    <th className="border border-slate-300 px-2.5 py-2">Buyer</th>
-                    <th className="border border-slate-300 px-2.5 py-2">PO NO</th>
-                    <th className="border border-slate-300 px-2.5 py-2">Style / Item</th>
-                    <th className="border border-slate-300 px-2.5 py-2 text-right">Qty PCS</th>
-                    <th className="border border-slate-300 px-2.5 py-2">Ship Date</th>
-                    <th className="border border-slate-300 px-2.5 py-2">Cutting Lead</th>
-                    <th className="border border-slate-300 px-2.5 py-2 text-center">Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {fileMissingRows.map((row) => (
-                    <tr key={row.id} className="hover:bg-amber-50/40">
-                      <td className="border border-slate-300 px-2.5 py-2 font-mono font-extrabold whitespace-nowrap">
-                        {row.lineLabel}
-                      </td>
-                      <td className="border border-slate-300 px-2.5 py-2 font-mono whitespace-nowrap">
-                        {row.inputDate}
-                      </td>
-                      <td className="border border-slate-300 px-2.5 py-2 font-bold">{row.buyer}</td>
-                      <td className="border border-slate-300 px-2.5 py-2 font-mono font-extrabold text-indigo-950">
-                        {row.poNo || 'TBA'}
-                      </td>
-                      <td className="border border-slate-300 px-2.5 py-2">
-                        <div className="font-bold text-slate-900">{row.style}</div>
-                        <div className="text-[11px] text-slate-600">{row.item}</div>
-                      </td>
-                      <td className="border border-slate-300 px-2.5 py-2 text-right font-mono font-bold tabular-nums">
-                        {row.qtyPcs.toLocaleString()}
-                      </td>
-                      <td className="border border-slate-300 px-2.5 py-2 font-mono whitespace-nowrap">
-                        {row.shipDate || 'TBA'}
-                      </td>
-                      <td className="border border-slate-300 px-2.5 py-2 font-semibold whitespace-nowrap">
-                        {planDoc?.linesMeta[String(row.lineNo)]?.cuttingFollowUp || '-'}
-                      </td>
-                      <td className="border border-slate-300 px-2.5 py-2 text-center">
-                        <button
-                          onClick={() => openEditModal(row)}
-                          className="px-2 py-1 rounded bg-white border border-slate-300 hover:bg-slate-900 hover:text-white font-bold text-[11px] cursor-pointer"
-                        >
-                          Assign File
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
                 </tbody>
               </table>
             </div>

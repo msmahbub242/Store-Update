@@ -216,6 +216,10 @@ export const parseCheckValue = (val: unknown, shipDate: string): number | null =
   return Math.round(n);
 };
 
+export const SEWING_PLANNING_SPREADSHEET_ID = '1DrYhK2ygp2WvLdu0JbYDUcEs6DOI1bI5';
+export const SEWING_PLANNING_DEFAULT_GID = '880955381';
+export const PLANNING_LOCAL_STORAGE_KEY = 'felix_sewing_plan_live_1DrYhK_v1';
+
 export const parseShareLines = (raw: string, fallbackLineNo: number): number[] => {
   const nums = String(raw || '')
     .split(/[,\s/&+]+/)
@@ -223,6 +227,21 @@ export const parseShareLines = (raw: string, fallbackLineNo: number): number[] =
     .filter((n) => Number.isFinite(n) && n >= 1 && n <= 30);
   if (nums.length === 0) return [fallbackLineNo];
   return Array.from(new Set(nums));
+};
+
+export const getRowParticipatingLines = (
+  row: Pick<PlanningRow, 'lineNo' | 'sharedLinesList'>
+): number[] => {
+  const lines = new Set<number>();
+  if (Number.isFinite(row.lineNo) && row.lineNo >= 1 && row.lineNo <= 30) {
+    lines.add(row.lineNo);
+  }
+  (row.sharedLinesList || []).forEach((ln) => {
+    if (Number.isFinite(ln) && ln >= 1 && ln <= 30) {
+      lines.add(ln);
+    }
+  });
+  return Array.from(lines).sort((a, b) => a - b);
 };
 
 export const normalizeBuyerName = (raw: unknown): string => {
@@ -245,6 +264,84 @@ export const getRowStatusCategory = (row: PlanningRow): PlanningStatusCategory =
   if (r.includes('file not')) return 'file_not_receive';
   if (r.includes('running') || row.sewing > 0) return 'running';
   return 'queued';
+};
+
+export interface LineWiseQueueItem {
+  planRow: PlanningRow;
+  statusCategory: PlanningStatusCategory;
+  statusLabel: string;
+  isRunning: boolean;
+  isSharedLine: boolean;
+  serialNo: number;
+}
+
+const getLineWisePriorityRank = (cat: PlanningStatusCategory): number | null => {
+  if (cat === 'running') return 0;
+  if (cat === 'queued') return 1;
+  if (cat === 'file_not_receive') return 2;
+  return null; // Completed / Ready for inspection / Waiting for ship excluded from active queue
+};
+
+export const buildLineWiseQueuesFromPlan = (
+  plan: SewingPlanDocument | null,
+  totalLines = 15
+): Record<string, LineWiseQueueItem[]> => {
+  const result: Record<string, LineWiseQueueItem[]> = {};
+  for (let i = 1; i <= totalLines; i++) {
+    result[`Line ${String(i).padStart(2, '0')}`] = [];
+  }
+  if (!plan || !Array.isArray(plan.rows) || plan.rows.length === 0) {
+    return result;
+  }
+
+  for (let lineNo = 1; lineNo <= totalLines; lineNo++) {
+    const lineName = `Line ${String(lineNo).padStart(2, '0')}`;
+    const directRows = plan.rows.filter((r) => r.lineNo === lineNo);
+    const sharedInRows = plan.rows.filter(
+      (r) => r.lineNo !== lineNo && getRowParticipatingLines(r).includes(lineNo)
+    );
+    const combined = [...directRows, ...sharedInRows];
+
+    const prioritized: Array<{
+      planRow: PlanningRow;
+      cat: PlanningStatusCategory;
+      rank: number;
+      sheetOrder: number;
+    }> = [];
+
+    combined.forEach((planRow, idx) => {
+      const cat = getRowStatusCategory(planRow);
+      const rank = getLineWisePriorityRank(cat);
+      if (rank === null) return;
+      prioritized.push({
+        planRow,
+        cat,
+        rank,
+        sheetOrder: idx,
+      });
+    });
+
+    prioritized.sort((a, b) => {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      return a.sheetOrder - b.sheetOrder;
+    });
+
+    result[lineName] = prioritized.map((entry, idx) => {
+      const trimmedRemark = entry.planRow.remarks.trim();
+      const statusLabel =
+        trimmedRemark || (entry.cat === 'running' ? 'Sewing Running' : 'Queued');
+      return {
+        planRow: entry.planRow,
+        statusCategory: entry.cat,
+        statusLabel,
+        isRunning: entry.cat === 'running',
+        isSharedLine: (entry.planRow.sharedLinesList || []).length > 1 || entry.planRow.lineNo !== lineNo,
+        serialNo: idx + 1,
+      };
+    });
+  }
+
+  return result;
 };
 
 const MONTH_MAP: Record<string, number> = {
@@ -600,6 +697,90 @@ export const parsePlanningFile = async (file: File): Promise<SewingPlanDocument>
   return parsePlanningMatrix(matrix, file.name);
 };
 
+const fetchTextWithTimeout = async (url: string, timeoutMs = 9500): Promise<string> => {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, {
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status} while loading Google Sheet`);
+    }
+    const text = await res.text();
+    const trimmed = text.trim();
+    if (!trimmed) {
+      throw new Error('Google Sheet returned an empty response');
+    }
+    return text;
+  } finally {
+    clearTimeout(timer);
+  }
+};
+
+export const discoverSewingPlanningGid = async (
+  spreadsheetId = SEWING_PLANNING_SPREADSHEET_ID
+): Promise<{ gid: string; tabName: string }> => {
+  try {
+    const htmlUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/htmlview?_cb=${Date.now()}`;
+    const html = await fetchTextWithTimeout(htmlUrl, 7000);
+    const regex = /items\.push\(\{name:\s*"([^"]+)",\s*pageUrl:[^}]+gid:\s*"([^"]+)"/g;
+    const found: Array<{ name: string; gid: string }> = [];
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(html)) !== null) {
+      found.push({ name: match[1], gid: match[2] });
+    }
+    const preferred =
+      found.find((t) => /sewing\s*planning/i.test(t.name)) ||
+      found.find((t) => /planning/i.test(t.name) && !/wait/i.test(t.name)) ||
+      found[0];
+    if (preferred?.gid) {
+      return { gid: preferred.gid, tabName: preferred.name };
+    }
+  } catch {
+    // Fallback to known GID when htmlview discovery is temporarily unavailable
+  }
+  return { gid: SEWING_PLANNING_DEFAULT_GID, tabName: 'Sewing Planning.' };
+};
+
+export const fetchLiveSewingPlanFromGoogleSheet = async (
+  spreadsheetId = SEWING_PLANNING_SPREADSHEET_ID
+): Promise<SewingPlanDocument> => {
+  const sheetBase = `https://docs.google.com/spreadsheets/d/${spreadsheetId}`;
+  const { gid, tabName } = await discoverSewingPlanningGid(spreadsheetId);
+  const cb = Date.now();
+  const primaryUrl = `${sheetBase}/export?format=csv&gid=${gid}&_cb=${cb}`;
+  const fallbackUrl = `${sheetBase}/gviz/tq?tqx=out:csv&gid=${gid}&_cb=${cb}`;
+
+  const fetchCsv = async (url: string): Promise<string> => {
+    const csvText = await fetchTextWithTimeout(url, 10000);
+    const trimmed = csvText.trim();
+    if (trimmed.startsWith('<!DOCTYPE html') || trimmed.startsWith('<html')) {
+      throw new Error('Google Sheet returned HTML instead of CSV');
+    }
+    return csvText;
+  };
+
+  let csvText: string;
+  try {
+    csvText = await fetchCsv(primaryUrl);
+  } catch {
+    csvText = await fetchCsv(fallbackUrl);
+  }
+
+  const parsed = parsePlanningCsvText(csvText, `Live Sheet (${tabName})`);
+  if (parsed.rows.length === 0) {
+    throw new Error('No planning rows parsed from Google Sheet');
+  }
+
+  return {
+    ...parsed,
+    updatedAt: new Date().toISOString(),
+    updatedBy: 'Google Sheet Auto-Sync',
+  };
+};
+
 export const exportPlanningExcel = (
   plan: SewingPlanDocument,
   rowsToExport: PlanningRow[]
@@ -653,18 +834,23 @@ export const exportPlanningExcel = (
   const byLine = new Map<number, PlanningRow[]>();
   for (let i = 1; i <= 15; i++) byLine.set(i, []);
   rowsToExport.forEach((row) => {
-    const arr = byLine.get(row.lineNo) || [];
-    arr.push(row);
-    byLine.set(row.lineNo, arr);
+    getRowParticipatingLines(row).forEach((ln) => {
+      if (ln >= 1 && ln <= 15) {
+        const arr = byLine.get(ln) || [];
+        arr.push(row);
+        byLine.set(ln, arr);
+      }
+    });
   });
 
-  let gQtyPcs = 0;
-  let gQtyDz = 0;
-  let gSewing = 0;
-  let gBls = 0;
-  let gDay = 0;
-  let gPrevMonth = 0;
-  let gRunMonth = 0;
+  // Compute deduplicated grand totals from rowsToExport
+  const gQtyPcs = rowsToExport.reduce((s, r) => s + r.qtyPcs, 0);
+  const gQtyDz = rowsToExport.reduce((s, r) => s + r.qtyDz, 0);
+  const gSewing = rowsToExport.reduce((s, r) => s + r.sewing, 0);
+  const gBls = rowsToExport.reduce((s, r) => s + r.bls, 0);
+  const gDay = rowsToExport.reduce((s, r) => s + r.day, 0);
+  const gPrevMonth = rowsToExport.reduce((s, r) => s + r.previousMonth, 0);
+  const gRunMonth = rowsToExport.reduce((s, r) => s + r.runningMonth, 0);
 
   Array.from(byLine.entries()).forEach(([lineNo, lineRows]) => {
     const meta = plan.linesMeta[String(lineNo)];
@@ -723,14 +909,6 @@ export const exportPlanningExcel = (
         lPrevM += r.previousMonth;
         lRunM += r.runningMonth;
       });
-
-      gQtyPcs += lPcs;
-      gQtyDz += lDz;
-      gSewing += lSew;
-      gBls += lBls;
-      gDay += lDay;
-      gPrevMonth += lPrevM;
-      gRunMonth += lRunM;
 
       scheduleData.push([
         `${formatLineLabel(lineNo)} Subtotal`,
@@ -830,7 +1008,6 @@ export const exportPlanningExcel = (
       'PO Count',
       'Running POs',
       'Completed / Ready',
-      'Delayed (Check<0)',
       'Planned Qty (PCS)',
       'Sewing Done (PCS)',
       'Balance (PCS)',
@@ -846,7 +1023,6 @@ export const exportPlanningExcel = (
       const cat = getRowStatusCategory(r);
       return cat === 'complete' || cat === 'ready_inspection' || cat === 'waiting_ship';
     }).length;
-    const delayed = lRows.filter((r) => r.check !== null && r.check < 0 && r.bls > 0).length;
     summaryRows.push([
       formatLineLabel(i),
       meta?.sewingFollowUp || '-',
@@ -854,7 +1030,6 @@ export const exportPlanningExcel = (
       lRows.length,
       running,
       done,
-      delayed,
       lRows.reduce((s, r) => s + r.qtyPcs, 0),
       lRows.reduce((s, r) => s + r.sewing, 0),
       lRows.reduce((s, r) => s + r.bls, 0),
@@ -872,73 +1047,11 @@ export const exportPlanningExcel = (
     { wch: 16 },
     { wch: 16 },
     { wch: 16 },
-    { wch: 16 },
     { wch: 14 },
     { wch: 14 },
     { wch: 15 },
   ];
   XLSX.utils.book_append_sheet(wb, ws2, 'Line Summary');
-
-  // Sheet 3: Delay & File Watchlist
-  const watchlist = rowsToExport.filter(
-    (r) =>
-      (r.check !== null && r.check < 0 && r.bls > 0) ||
-      getRowStatusCategory(r) === 'file_not_receive'
-  );
-  const watchAoA: unknown[][] = [
-    [
-      'Line No',
-      'Alert Type',
-      'File No',
-      'Buyer',
-      'PO NO',
-      'Style',
-      'Item',
-      'Qty (PCS)',
-      'Balance',
-      'Ship Date',
-      'Ready Date',
-      'Check (Days)',
-      'Sewing Follow-up',
-      'Remarks',
-    ],
-    ...watchlist.map((r) => [
-      r.lineLabel,
-      getRowStatusCategory(r) === 'file_not_receive'
-        ? 'File Not Receive'
-        : `Behind Ship Date (${r.check}d)`,
-      r.fileNo || 'MISSING',
-      r.buyer,
-      r.poNo,
-      r.style,
-      r.item,
-      r.qtyPcs,
-      r.bls,
-      r.shipDate || 'TBA',
-      r.readyDate,
-      r.check === null ? 'N/A' : r.check,
-      plan.linesMeta[String(r.lineNo)]?.sewingFollowUp || '-',
-      r.remarks || 'Queued',
-    ]),
-  ];
-  const ws3 = XLSX.utils.aoa_to_sheet(watchAoA);
-  ws3['!cols'] = [
-    { wch: 13 },
-    { wch: 24 },
-    { wch: 10 },
-    { wch: 13 },
-    { wch: 15 },
-    { wch: 22 },
-    { wch: 24 },
-    { wch: 11 },
-    { wch: 11 },
-    { wch: 12 },
-    { wch: 22 },
-    { wch: 12 },
-    { wch: 18 },
-    { wch: 20 },
-  ];
-  XLSX.utils.book_append_sheet(wb, ws3, 'Watchlist & Alerts');
 
   const safeDate = new Date().toISOString().slice(0, 10);
   XLSX.writeFile(wb, `Sewing_Planning_${safeDate}.xlsx`);
@@ -986,9 +1099,13 @@ export const exportPlanningPdf = (
 
   const byLine = new Map<number, PlanningRow[]>();
   rowsToExport.forEach((r) => {
-    const arr = byLine.get(r.lineNo) || [];
-    arr.push(r);
-    byLine.set(r.lineNo, arr);
+    getRowParticipatingLines(r).forEach((ln) => {
+      if (ln >= 1 && ln <= 15) {
+        const arr = byLine.get(ln) || [];
+        arr.push(r);
+        byLine.set(ln, arr);
+      }
+    });
   });
 
   Array.from(byLine.entries())

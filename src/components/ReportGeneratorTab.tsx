@@ -32,6 +32,11 @@ import {
   exportPoReportExcel,
   exportPoReportPdf,
 } from '../utils/reportExport';
+import {
+  PlanningRow,
+  SewingPlanDocument,
+  buildLineWiseQueuesFromPlan,
+} from '../utils/planningParser';
 
 interface OrderReadiness {
   isReady: boolean;
@@ -49,6 +54,7 @@ interface ReportGeneratorTabProps {
   lineNames: string[];
   getOrderFromKey: (orderKey: string) => any;
   checkOrderReadiness: (order: any) => OrderReadiness;
+  sewingPlanDoc?: SewingPlanDocument | null;
   initialMode?: 'po' | 'line';
   initialPo?: string;
 }
@@ -155,6 +161,7 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
   lineNames,
   getOrderFromKey,
   checkOrderReadiness,
+  sewingPlanDoc,
   initialMode = 'po',
   initialPo = '',
 }) => {
@@ -204,10 +211,31 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
     };
   }, []);
 
+  const planningQueues = useMemo(() => {
+    if (!sewingPlanDoc || !Array.isArray(sewingPlanDoc.rows) || sewingPlanDoc.rows.length === 0) {
+      return null;
+    }
+    return buildLineWiseQueuesFromPlan(sewingPlanDoc, lineNames.length || 15);
+  }, [sewingPlanDoc, lineNames.length]);
+
   // Build map: PO (uppercased) -> Assigned lines & slot labels
   const poToLinesMap = useMemo(() => {
     const map = new Map<string, string[]>();
     lineNames.forEach((lineName) => {
+      if (planningQueues) {
+        const items = planningQueues[lineName] || [];
+        items.forEach((item) => {
+          const po = normalizePo(item.planRow.poNo).toUpperCase();
+          if (!po || po === '-' || po === 'TBA') return;
+          const label = `${lineName} (#${item.serialNo} ${item.isRunning ? 'Running' : item.statusLabel})`;
+          const existing = map.get(po) || [];
+          if (!existing.includes(label)) {
+            existing.push(label);
+            map.set(po, existing);
+          }
+        });
+        return;
+      }
       const keys = lineAllocations[lineName] || [];
       keys.forEach((k, idx) => {
         const order = getOrderFromKey(k);
@@ -222,7 +250,7 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
       });
     });
     return map;
-  }, [lineNames, lineAllocations, getOrderFromKey]);
+  }, [lineNames, lineAllocations, getOrderFromKey, planningQueues]);
 
   // Build unified directory of all POs across Buyer Sheets, BR Fabric Update, and Fabric Store
   const poDirectory = useMemo(() => {
@@ -475,40 +503,83 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
     return map;
   }, [fabricRequirements, fabricReceivings, fabricDeliveries]);
 
-  // Compile Line-Wise Report Data
+  const findOrderForPlanningRow = useMemo(() => {
+    const norm = (val: unknown) =>
+      String(val ?? '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]/g, '');
+    const byPoStyle = new Map<string, any>();
+    const byPo = new Map<string, any>();
+    const byFileStyle = new Map<string, any>();
+
+    allMasterOrders.forEach((order) => {
+      const poN = norm(order['PO']);
+      const stN = norm(order['STYLE']);
+      const fnN = norm(order['File No']);
+      if (poN && poN !== 'tba') {
+        if (stN && !byPoStyle.has(`${poN}___${stN}`)) byPoStyle.set(`${poN}___${stN}`, order);
+        if (!byPo.has(poN)) byPo.set(poN, order);
+      }
+      if (fnN && stN && !byFileStyle.has(`${fnN}___${stN}`)) byFileStyle.set(`${fnN}___${stN}`, order);
+    });
+
+    return (row: PlanningRow) => {
+      const poN = norm(row.poNo);
+      const stN = norm(row.style);
+      const fnN = norm(row.fileNo);
+      if (poN && poN !== 'tba') {
+        if (stN && byPoStyle.has(`${poN}___${stN}`)) return byPoStyle.get(`${poN}___${stN}`);
+        if (byPo.has(poN)) return byPo.get(poN);
+      }
+      if (fnN && stN && byFileStyle.has(`${fnN}___${stN}`)) {
+        return byFileStyle.get(`${fnN}___${stN}`);
+      }
+      return null;
+    };
+  }, [allMasterOrders]);
+
+  // Compile Line-Wise Report Data (Driven by Sewing Planning serial when available)
   const lineReportSummaries = useMemo<LineReportLineSummary[]>(() => {
     const targetLines = lineNames.filter((lineName) => {
-      const keys = lineAllocations[lineName] || [];
-      if (lineScope === 'active') return keys.length > 0;
+      const count = planningQueues
+        ? (planningQueues[lineName] || []).length
+        : (lineAllocations[lineName] || []).length;
+      if (lineScope === 'active') return count > 0;
       if (lineScope === 'custom') return selectedLines.includes(lineName);
       return true;
     });
 
     return targetLines.map((lineName) => {
-      const keys = lineAllocations[lineName] || [];
-      const allSlots: LineReportSlot[] = keys
-        .map((k, idx): LineReportSlot | null => {
-          const order = getOrderFromKey(k);
-          if (!order) return null;
+      let allSlots: LineReportSlot[] = [];
+
+      if (planningQueues) {
+        const items = planningQueues[lineName] || [];
+        allSlots = items.map((item): LineReportSlot => {
+          const r = item.planRow;
+          const order = findOrderForPlanningRow(r);
           const readiness = checkOrderReadiness(order);
-          const po = normalizePo(order['PO']) || '-';
+          const po = normalizePo(r.poNo) || '-';
           const store = storeKgByPo.get(po.toUpperCase()) || { req: 0, rec: 0, del: 0 };
           return {
             lineName,
-            slotNo: idx + 1,
-            isRunning: idx === 0,
-            buyer: String(order._tabSource || '-'),
+            slotNo: item.serialNo,
+            isRunning: item.isRunning,
+            statusLabel: item.statusLabel,
+            buyer: r.buyer || String(order?._tabSource || '-'),
             po,
-            fileNo: String(order['File No'] || '-'),
-            style: String(order['STYLE'] || '-'),
-            item: String(order['ITEM'] || '-'),
-            dznStr: String(order['DZN'] || '-'),
-            dznNum: parseNum(order['DZN']),
-            shipDate: String(order['SHIP DATE'] || '-'),
-            fabricUpdate: String(order['Fabric Update'] || 'Pending'),
-            sewingUpdate: String(order['Sewing Acc. Update'] || 'Pending'),
-            finishingUpdate: String(order['Finishing Acc. Update'] || 'Pending'),
-            remarks: String(order['Remarks'] || order['REMARKS'] || ''),
+            fileNo: r.fileNo || String(order?.['File No'] || '-'),
+            style: r.style || String(order?.['STYLE'] || '-'),
+            item: r.item || String(order?.['ITEM'] || '-'),
+            dznStr: String(r.qtyDz || order?.['DZN'] || '-'),
+            dznNum: r.qtyDz || parseNum(order?.['DZN']),
+            planQtyPcs: r.qtyPcs,
+            sewingQty: r.sewing,
+            balanceQty: r.bls,
+            shipDate: r.shipDate || String(order?.['SHIP DATE'] || '-'),
+            fabricUpdate: order ? String(order['Fabric Update'] || 'Pending') : 'Buyer Sheet Pending',
+            sewingUpdate: order ? String(order['Sewing Acc. Update'] || 'Pending') : 'Buyer Sheet Pending',
+            finishingUpdate: order ? String(order['Finishing Acc. Update'] || 'Pending') : 'Buyer Sheet Pending',
+            remarks: r.remarks || item.statusLabel,
             fabricOk: readiness.fabricOk,
             sewingOk: readiness.sewingOk,
             finishingOk: readiness.finishingOk,
@@ -518,8 +589,49 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
             storeDeliveredKg: store.del,
             storeInHandKg: Math.max(0, store.rec - store.del),
           };
-        })
-        .filter((s): s is LineReportSlot => Boolean(s));
+        });
+      } else {
+        const keys = lineAllocations[lineName] || [];
+        allSlots = keys
+          .map((k, idx): LineReportSlot | null => {
+            const order = getOrderFromKey(k);
+            if (!order) return null;
+            const readiness = checkOrderReadiness(order);
+            const po = normalizePo(order['PO']) || '-';
+            const store = storeKgByPo.get(po.toUpperCase()) || { req: 0, rec: 0, del: 0 };
+            const dznNum = parseNum(order['DZN']);
+            return {
+              lineName,
+              slotNo: idx + 1,
+              isRunning: idx === 0,
+              statusLabel: idx === 0 ? 'Sewing Running' : 'Queued',
+              buyer: String(order._tabSource || '-'),
+              po,
+              fileNo: String(order['File No'] || '-'),
+              style: String(order['STYLE'] || '-'),
+              item: String(order['ITEM'] || '-'),
+              dznStr: String(order['DZN'] || '-'),
+              dznNum,
+              planQtyPcs: Math.round(dznNum * 12),
+              sewingQty: 0,
+              balanceQty: Math.round(dznNum * 12),
+              shipDate: String(order['SHIP DATE'] || '-'),
+              fabricUpdate: String(order['Fabric Update'] || 'Pending'),
+              sewingUpdate: String(order['Sewing Acc. Update'] || 'Pending'),
+              finishingUpdate: String(order['Finishing Acc. Update'] || 'Pending'),
+              remarks: String(order['Remarks'] || order['REMARKS'] || ''),
+              fabricOk: readiness.fabricOk,
+              sewingOk: readiness.sewingOk,
+              finishingOk: readiness.finishingOk,
+              isReady: readiness.isReady,
+              storeRequiredKg: store.req,
+              storeReceivedKg: store.rec,
+              storeDeliveredKg: store.del,
+              storeInHandKg: Math.max(0, store.rec - store.del),
+            };
+          })
+          .filter((s): s is LineReportSlot => Boolean(s));
+      }
 
       const filteredSlots = allSlots.filter((s) => {
         if (lineSlotFilter === 'running') return s.isRunning;
@@ -530,6 +642,9 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
 
       const readyCount = filteredSlots.filter((s) => s.isReady).length;
       const totalDzn = filteredSlots.reduce((sum, s) => sum + s.dznNum, 0);
+      const totalPlanPcs = filteredSlots.reduce((sum, s) => sum + s.planQtyPcs, 0);
+      const totalSewingQty = filteredSlots.reduce((sum, s) => sum + s.sewingQty, 0);
+      const totalBalanceQty = filteredSlots.reduce((sum, s) => sum + s.balanceQty, 0);
       const runningSlot = allSlots[0];
 
       return {
@@ -540,6 +655,9 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
         readinessPct:
           filteredSlots.length > 0 ? Math.round((readyCount / filteredSlots.length) * 100) : 0,
         totalDzn,
+        totalPlanPcs,
+        totalSewingQty,
+        totalBalanceQty,
         runningPo: runningSlot?.po || '-',
         runningStyle: runningSlot?.style || '-',
         runningBuyer: runningSlot?.buyer || '-',
@@ -549,6 +667,8 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
   }, [
     lineNames,
     lineAllocations,
+    planningQueues,
+    findOrderForPlanningRow,
     lineScope,
     selectedLines,
     lineSlotFilter,
@@ -562,8 +682,19 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
     const allocatedPos = lineReportSummaries.reduce((s, l) => s + l.slots.length, 0);
     const readyPos = lineReportSummaries.reduce((s, l) => s + l.readyCount, 0);
     const totalDzn = lineReportSummaries.reduce((s, l) => s + l.totalDzn, 0);
+    const totalSewingQty = lineReportSummaries.reduce((s, l) => s + l.totalSewingQty, 0);
+    const totalBalanceQty = lineReportSummaries.reduce((s, l) => s + l.totalBalanceQty, 0);
     const readinessPct = allocatedPos > 0 ? Math.round((readyPos / allocatedPos) * 100) : 0;
-    return { linesCount, allocatedPos, readyPos, pendingPos: allocatedPos - readyPos, totalDzn, readinessPct };
+    return {
+      linesCount,
+      allocatedPos,
+      readyPos,
+      pendingPos: allocatedPos - readyPos,
+      totalDzn,
+      totalSewingQty,
+      totalBalanceQty,
+      readinessPct,
+    };
   }, [lineReportSummaries]);
 
   const lineScopeLabel = useMemo(() => {
@@ -965,7 +1096,9 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
               <div className="flex flex-wrap items-center gap-1.5 pt-1">
                 {lineNames.map((lineName) => {
                   const active = selectedLines.includes(lineName);
-                  const count = (lineAllocations[lineName] || []).length;
+                  const count = planningQueues
+                    ? (planningQueues[lineName] || []).length
+                    : (lineAllocations[lineName] || []).length;
                   return (
                     <button
                       key={lineName}
@@ -1416,11 +1549,11 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
               </div>
 
               <div className="bg-white p-4 rounded-xl border border-slate-300">
-                <span className="text-xs font-bold text-slate-500 block">Allocated POs</span>
+                <span className="text-xs font-bold text-slate-500 block">Queued POs</span>
                 <span className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-blue-900 mt-1 block">
                   {lineOverallTotals.allocatedPos} <span className="text-xs font-sans text-slate-500">POs</span>
                 </span>
-                <span className="text-xs text-slate-600">Across queue #1–#5</span>
+                <span className="text-xs text-slate-600">Sewing Planning Serial</span>
               </div>
 
               <div className="bg-white p-4 rounded-xl border border-slate-300">
@@ -1435,12 +1568,12 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
               </div>
 
               <div className="bg-white p-4 rounded-xl border border-slate-300">
-                <span className="text-xs font-bold text-slate-500 block">Total Queue Qty</span>
-                <span className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-indigo-900 mt-1 block">
-                  {fmtNum(lineOverallTotals.totalDzn)} <span className="text-xs font-sans text-slate-500">DZN</span>
+                <span className="text-xs font-bold text-slate-500 block">Sewing &amp; Balance QTY</span>
+                <span className="text-xl sm:text-2xl font-extrabold font-mono tabular-nums text-emerald-800 mt-1 block">
+                  {fmtNum(lineOverallTotals.totalSewingQty, 0)} <span className="text-xs font-sans text-slate-500">PCS</span>
                 </span>
-                <span className="text-xs text-slate-600">
-                  {fmtNum(lineOverallTotals.totalDzn * 12, 0)} PCS
+                <span className="text-xs text-indigo-800 font-mono font-bold">
+                  Balance: {fmtNum(lineOverallTotals.totalBalanceQty, 0)} PCS
                 </span>
               </div>
             </div>
@@ -1452,7 +1585,7 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
                   Detailed Line Queue &amp; Material Status
                 </h3>
                 <span className="text-xs font-mono font-bold text-slate-700">
-                  {lineReportSummaries.length} Line(s) · {lineOverallTotals.allocatedPos} PO slot(s)
+                  {lineReportSummaries.length} Line(s) · {lineOverallTotals.allocatedPos} PO(s)
                 </span>
               </div>
 
@@ -1471,7 +1604,7 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
                           {lineGroup.lineName} · {lineGroup.slots.length} PO(s)
                         </span>
                         <span className="font-mono font-bold">
-                          {lineGroup.readyCount}/{lineGroup.slots.length} Ready · {fmtNum(lineGroup.totalDzn)} DZN
+                          Sew: {lineGroup.totalSewingQty.toLocaleString()} · Bal: {lineGroup.totalBalanceQty.toLocaleString()}
                         </span>
                       </div>
                       <div className="divide-y divide-slate-300">
@@ -1483,7 +1616,7 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
                             <div className="flex items-center justify-between gap-2 border-b border-slate-300 pb-2">
                               <div>
                                 <span className="font-extrabold text-slate-950">
-                                  #{s.slotNo} {s.isRunning ? '· RUNNING' : ''}
+                                  #{s.slotNo} · {s.statusLabel || (s.isRunning ? 'Sewing Running' : 'Queued')}
                                 </span>
                                 <div className="font-mono font-bold text-blue-950">
                                   PO {s.po} · {s.buyer}
@@ -1502,7 +1635,7 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
                             <div className="flex items-center justify-between">
                               <span className="font-bold text-slate-900">{s.style}</span>
                               <span className="font-mono font-extrabold text-indigo-900">
-                                {fmtNum(s.dznNum)} DZN
+                                Plan: {s.planQtyPcs.toLocaleString()} · Sew: {s.sewingQty.toLocaleString()} · Bal: {s.balanceQty.toLocaleString()}
                               </span>
                             </div>
                             <div className="space-y-1 text-slate-800 pt-1 border-t border-slate-300/70">
@@ -1524,12 +1657,14 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
                   <thead>
                     <tr className="bg-slate-900 text-white">
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">Line</th>
-                      <th className="px-3 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">Slot</th>
+                      <th className="px-3 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">Serial</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">Buyer</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">PO No</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">Style</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">Item</th>
-                      <th className="px-3 py-2.5 font-extrabold border border-slate-600 text-right whitespace-nowrap">DZN</th>
+                      <th className="px-3 py-2.5 font-extrabold border border-slate-600 text-right whitespace-nowrap">Plan Qty</th>
+                      <th className="px-3 py-2.5 font-extrabold border border-slate-600 text-right whitespace-nowrap">Sewing Qty</th>
+                      <th className="px-3 py-2.5 font-extrabold border border-slate-600 text-right whitespace-nowrap">Balance QTY</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">Ship Date</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600">Fabric</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600">Sewing Acc.</th>
@@ -1547,15 +1682,15 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
                           {/* Colored Line Group Divider Banner */}
                           <tr className={theme.bannerBg}>
                             <td
-                              colSpan={13}
+                              colSpan={15}
                               className="px-3 py-2 border border-slate-400 font-extrabold text-xs tracking-wide"
                             >
                               <div className="flex items-center justify-between gap-4">
                                 <span>
-                                  {lineGroup.lineName} · {lineGroup.slots.length} PO(s) Allocated
+                                  {lineGroup.lineName} · {lineGroup.slots.length} PO(s) in Queue
                                 </span>
                                 <span className="font-mono font-bold">
-                                  Ready: {lineGroup.readyCount}/{lineGroup.slots.length} ({lineGroup.readinessPct}%) · Total Qty: {fmtNum(lineGroup.totalDzn)} DZN
+                                  Sewing Qty: {lineGroup.totalSewingQty.toLocaleString()} · Balance QTY: {lineGroup.totalBalanceQty.toLocaleString()} · Ready: {lineGroup.readyCount}/{lineGroup.slots.length} ({lineGroup.readinessPct}%)
                                 </span>
                               </div>
                             </td>
@@ -1584,8 +1719,14 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
                               <td className="px-3 py-2 text-slate-800 border border-slate-300 whitespace-nowrap">
                                 {s.item}
                               </td>
-                              <td className="px-3 py-2 font-mono tabular-nums font-extrabold text-indigo-950 text-right border border-slate-300 whitespace-nowrap">
-                                {fmtNum(s.dznNum)}
+                              <td className="px-3 py-2 font-mono tabular-nums font-bold text-slate-900 text-right border border-slate-300 whitespace-nowrap">
+                                {s.planQtyPcs.toLocaleString()}
+                              </td>
+                              <td className="px-3 py-2 font-mono tabular-nums font-extrabold text-emerald-900 text-right border border-slate-300 whitespace-nowrap">
+                                {s.sewingQty.toLocaleString()}
+                              </td>
+                              <td className={`px-3 py-2 font-mono tabular-nums font-extrabold text-right border border-slate-300 whitespace-nowrap ${s.balanceQty < 0 ? 'text-rose-800' : 'text-indigo-950'}`}>
+                                {s.balanceQty.toLocaleString()}
                               </td>
                               <td className="px-3 py-2 font-mono font-semibold text-slate-800 border border-slate-300 whitespace-nowrap">
                                 {s.shipDate}

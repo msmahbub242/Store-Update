@@ -51,6 +51,7 @@ export interface LineReportSlot {
   lineName: string;
   slotNo: number;
   isRunning: boolean;
+  statusLabel?: string;
   buyer: string;
   po: string;
   fileNo: string;
@@ -58,6 +59,9 @@ export interface LineReportSlot {
   item: string;
   dznStr: string;
   dznNum: number;
+  planQtyPcs: number;
+  sewingQty: number;
+  balanceQty: number;
   shipDate: string;
   fabricUpdate: string;
   sewingUpdate: string;
@@ -80,6 +84,9 @@ export interface LineReportLineSummary {
   pendingCount: number;
   readinessPct: number;
   totalDzn: number;
+  totalPlanPcs: number;
+  totalSewingQty: number;
+  totalBalanceQty: number;
   runningPo: string;
   runningStyle: string;
   runningBuyer: string;
@@ -705,13 +712,16 @@ export const exportLineReportExcel = (
     [],
     [
       'Sewing Line',
-      'Slot Priority',
+      'Serial & Status',
       'Buyer',
       'PO No',
       'File No',
       'Style',
       'Item',
       'Qty (DZN)',
+      'Plan Qty (PCS)',
+      'Sewing Qty',
+      'Balance QTY',
       'Ship Date',
       'Fabric Update',
       'Sewing Acc. Update',
@@ -730,18 +740,21 @@ export const exportLineReportExcel = (
       `>>> ${line.lineName}`,
       `${line.slots.length} PO(s)`,
       `Ready: ${line.readyCount}/${line.slots.length}`,
-      `Total DZN: ${Number(line.totalDzn.toFixed(2))}`,
+      `Sewing: ${line.totalSewingQty.toLocaleString()} | Bal: ${line.totalBalanceQty.toLocaleString()}`,
     ]);
     line.slots.forEach((slot) => {
       detailRows.push([
         slot.lineName,
-        slot.isRunning ? `#${slot.slotNo} (RUNNING)` : `#${slot.slotNo}`,
+        slot.statusLabel ? `#${slot.slotNo} (${slot.statusLabel})` : (slot.isRunning ? `#${slot.slotNo} (RUNNING)` : `#${slot.slotNo}`),
         slot.buyer,
         slot.po,
         slot.fileNo,
         slot.style,
         slot.item,
         slot.dznNum || slot.dznStr,
+        slot.planQtyPcs,
+        slot.sewingQty,
+        slot.balanceQty,
         slot.shipDate,
         slot.fabricUpdate,
         slot.sewingUpdate,
@@ -844,8 +857,8 @@ export const exportLineReportPdf = (
 
       bodyRows.push([
         {
-          content: `${lineGroup.lineName}   ·   ${lineGroup.slots.length} PO(s)   ·   Ready: ${lineGroup.readyCount}/${lineGroup.slots.length} (${lineGroup.readinessPct}%)   ·   Total: ${fmtNum(lineGroup.totalDzn)} DZN`,
-          colSpan: 12,
+          content: `${lineGroup.lineName}   ·   ${lineGroup.slots.length} PO(s)   ·   Sewing Qty: ${lineGroup.totalSewingQty.toLocaleString()}   ·   Balance: ${lineGroup.totalBalanceQty.toLocaleString()}   ·   Ready: ${lineGroup.readyCount}/${lineGroup.slots.length}`,
+          colSpan: 14,
           styles: {
             fillColor: palette.bannerBg,
             textColor: [255, 255, 255],
@@ -865,7 +878,9 @@ export const exportLineReportPdf = (
           s.po,
           s.style,
           s.item,
-          fmtNum(s.dznNum),
+          s.planQtyPcs.toLocaleString(),
+          s.sewingQty.toLocaleString(),
+          s.balanceQty.toLocaleString(),
           s.shipDate,
           s.fabricUpdate,
           s.sewingUpdate,
@@ -882,12 +897,14 @@ export const exportLineReportPdf = (
       head: [
         [
           'Line',
-          'Slot',
+          'Serial',
           'Buyer',
           'PO No',
           'Style',
           'Item',
-          'DZN',
+          'Plan Qty',
+          'Sewing Qty',
+          'Balance QTY',
           'Ship Date',
           'Fabric',
           'Sewing Acc.',
@@ -898,8 +915,8 @@ export const exportLineReportPdf = (
       body: bodyRows,
       theme: 'grid',
       styles: {
-        fontSize: 7.2,
-        cellPadding: 1.9,
+        fontSize: 7,
+        cellPadding: 1.8,
         lineColor: [100, 116, 139],
         lineWidth: 0.25,
         textColor: [15, 23, 42],
@@ -913,7 +930,9 @@ export const exportLineReportPdf = (
       columnStyles: {
         0: { fontStyle: 'bold' },
         6: { halign: 'right', fontStyle: 'bold' },
-        11: { halign: 'center', fontStyle: 'bold' },
+        7: { halign: 'right', fontStyle: 'bold' },
+        8: { halign: 'right', fontStyle: 'bold' },
+        13: { halign: 'center', fontStyle: 'bold' },
       },
       didParseCell: (hook) => {
         if (hook.section !== 'body') return;
@@ -921,7 +940,7 @@ export const exportLineReportPdf = (
         if (!meta || meta.kind === 'banner') return;
 
         const palette = PDF_LINE_PALETTES[meta.paletteIdx % PDF_LINE_PALETTES.length];
-        if (hook.column.index === 11) {
+        if (hook.column.index === 13) {
           if (meta.isReady) {
             hook.cell.styles.fillColor = [220, 252, 231];
             hook.cell.styles.textColor = [22, 101, 52];
