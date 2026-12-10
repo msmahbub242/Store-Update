@@ -183,6 +183,7 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
 
   // Export feedback state
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
 
   // Live Fabric Store Firestore data so PO & Line reports include Rack & Delivery numbers
   const [fabricRequirements, setFabricRequirements] = useState<FabricRequirement[]>([]);
@@ -575,6 +576,7 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
             planQtyPcs: r.qtyPcs,
             sewingQty: r.sewing,
             balanceQty: r.bls,
+            inputDate: r.inputDate || String(order?.['INPUT DATE'] || order?.['Input Date'] || '-'),
             shipDate: r.shipDate || String(order?.['SHIP DATE'] || '-'),
             fabricUpdate: order ? String(order['Fabric Update'] || 'Pending') : 'Buyer Sheet Pending',
             sewingUpdate: order ? String(order['Sewing Acc. Update'] || 'Pending') : 'Buyer Sheet Pending',
@@ -615,6 +617,7 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
               planQtyPcs: Math.round(dznNum * 12),
               sewingQty: 0,
               balanceQty: Math.round(dznNum * 12),
+              inputDate: String(order['INPUT DATE'] || order['Input Date'] || '-'),
               shipDate: String(order['SHIP DATE'] || '-'),
               fabricUpdate: String(order['Fabric Update'] || 'Pending'),
               sewingUpdate: String(order['Sewing Acc. Update'] || 'Pending'),
@@ -708,17 +711,34 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
     setTimeout(() => setExportNotice(null), 3200);
   };
 
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
+    if (isExportingExcel) return;
     if (reportMode === 'po') {
       if (!poReportData || (poReportData.orderRows.length === 0 && poReportData.brFabricRows.length === 0 && poReportData.receivings.length === 0)) {
         return;
       }
-      exportPoReportExcel(poReportData);
-      showTemporaryNotice('Excel (.xlsx) PO report downloaded.');
+      setIsExportingExcel(true);
+      try {
+        await exportPoReportExcel(poReportData);
+        showTemporaryNotice('Formatted Excel (.xlsx) PO report downloaded.');
+      } catch (err) {
+        console.error('PO Excel export error:', err);
+        showTemporaryNotice('Excel export failed. Please try again.');
+      } finally {
+        setIsExportingExcel(false);
+      }
     } else {
       if (lineReportSummaries.length === 0) return;
-      exportLineReportExcel(lineReportSummaries, lineScopeLabel, new Date());
-      showTemporaryNotice('Excel (.xlsx) Line-Wise report downloaded.');
+      setIsExportingExcel(true);
+      try {
+        await exportLineReportExcel(lineReportSummaries, lineScopeLabel, new Date());
+        showTemporaryNotice('Formatted Excel (.xlsx) Line-Wise report downloaded.');
+      } catch (err) {
+        console.error('Line Excel export error:', err);
+        showTemporaryNotice('Excel export failed. Please try again.');
+      } finally {
+        setIsExportingExcel(false);
+      }
     }
   };
 
@@ -791,11 +811,11 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
             <button
               type="button"
               onClick={handleExportExcel}
-              disabled={!canExport}
+              disabled={!canExport || isExportingExcel}
               className="min-h-[40px] px-3 sm:px-4 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-800 disabled:bg-slate-200 disabled:text-slate-400 text-white text-xs font-bold flex items-center justify-center gap-1.5 transition cursor-pointer disabled:cursor-not-allowed whitespace-nowrap shrink-0"
             >
               <FileSpreadsheet size={15} className="shrink-0" />
-              <span>Excel (.xlsx)</span>
+              <span>{isExportingExcel ? 'Formatting...' : 'Excel (.xlsx)'}</span>
             </button>
             <button
               type="button"
@@ -1619,7 +1639,7 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
                                   #{s.slotNo} · {s.statusLabel || (s.isRunning ? 'Sewing Running' : 'Queued')}
                                 </span>
                                 <div className="font-mono font-bold text-blue-950">
-                                  PO {s.po} · {s.buyer}
+                                  File {s.fileNo || '-'} · PO {s.po} · {s.buyer}
                                 </div>
                               </div>
                               <span
@@ -1639,6 +1659,10 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
                               </span>
                             </div>
                             <div className="space-y-1 text-slate-800 pt-1 border-t border-slate-300/70">
+                              <div className="flex flex-wrap gap-x-4 gap-y-0.5 font-mono text-[11px] text-slate-700">
+                                <span><strong>Input:</strong> {s.inputDate || '-'}</span>
+                                <span><strong>Ship:</strong> {s.shipDate || '-'}</span>
+                              </div>
                               <div><strong>Fabric:</strong> {s.fabricUpdate}</div>
                               <div><strong>Sewing Acc:</strong> {s.sewingUpdate}</div>
                               <div><strong>Finishing Acc:</strong> {s.finishingUpdate}</div>
@@ -1659,17 +1683,18 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">Line</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">Serial</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">Buyer</th>
+                      <th className="px-2.5 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">File No</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">PO No</th>
-                      <th className="px-3 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">Style</th>
-                      <th className="px-3 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">Item</th>
+                      <th className="px-2.5 py-2.5 font-extrabold border border-slate-600 w-[110px] max-w-[115px]">Style</th>
+                      <th className="px-2.5 py-2.5 font-extrabold border border-slate-600 w-[95px] max-w-[100px]">Item</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600 text-right whitespace-nowrap">Plan Qty</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600 text-right whitespace-nowrap">Sewing Qty</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600 text-right whitespace-nowrap">Balance QTY</th>
+                      <th className="px-3 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">Input Date</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600 whitespace-nowrap">Ship Date</th>
-                      <th className="px-3 py-2.5 font-extrabold border border-slate-600">Fabric</th>
+                      <th className="px-3 py-2.5 font-extrabold border border-slate-600 min-w-[210px] max-w-[280px]">Fabric</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600">Sewing Acc.</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600">Finishing Acc.</th>
-                      <th className="px-3 py-2.5 font-extrabold border border-slate-600 text-right whitespace-nowrap">Store In-Hand</th>
                       <th className="px-3 py-2.5 font-extrabold border border-slate-600 text-center whitespace-nowrap">Status</th>
                     </tr>
                   </thead>
@@ -1682,7 +1707,7 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
                           {/* Colored Line Group Divider Banner */}
                           <tr className={theme.bannerBg}>
                             <td
-                              colSpan={15}
+                              colSpan={16}
                               className="px-3 py-2 border border-slate-400 font-extrabold text-xs tracking-wide"
                             >
                               <div className="flex items-center justify-between gap-4">
@@ -1710,13 +1735,22 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
                               <td className="px-3 py-2 font-bold text-blue-950 border border-slate-300 whitespace-nowrap">
                                 {s.buyer}
                               </td>
+                              <td className="px-2.5 py-2 font-mono font-bold text-slate-800 border border-slate-300 whitespace-nowrap">
+                                {s.fileNo || '-'}
+                              </td>
                               <td className="px-3 py-2 font-mono font-extrabold text-slate-950 border border-slate-300 whitespace-nowrap">
                                 {s.po}
                               </td>
-                              <td className="px-3 py-2 font-bold text-slate-900 border border-slate-300 whitespace-nowrap">
+                              <td
+                                className="px-2.5 py-2 font-bold text-slate-900 border border-slate-300 w-[110px] max-w-[115px] break-words leading-snug"
+                                title={s.style}
+                              >
                                 {s.style}
                               </td>
-                              <td className="px-3 py-2 text-slate-800 border border-slate-300 whitespace-nowrap">
+                              <td
+                                className="px-2.5 py-2 text-slate-800 border border-slate-300 w-[95px] max-w-[100px] break-words leading-snug"
+                                title={s.item}
+                              >
                                 {s.item}
                               </td>
                               <td className="px-3 py-2 font-mono tabular-nums font-bold text-slate-900 text-right border border-slate-300 whitespace-nowrap">
@@ -1729,9 +1763,12 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
                                 {s.balanceQty.toLocaleString()}
                               </td>
                               <td className="px-3 py-2 font-mono font-semibold text-slate-800 border border-slate-300 whitespace-nowrap">
+                                {s.inputDate || '-'}
+                              </td>
+                              <td className="px-3 py-2 font-mono font-semibold text-slate-800 border border-slate-300 whitespace-nowrap">
                                 {s.shipDate}
                               </td>
-                              <td className="px-3 py-2 text-slate-900 border border-slate-300 max-w-[160px] break-words">
+                              <td className="px-3 py-2 text-slate-900 border border-slate-300 min-w-[210px] max-w-[280px] break-words">
                                 {s.fabricUpdate}
                               </td>
                               <td className="px-3 py-2 text-slate-900 border border-slate-300 max-w-[160px] break-words">
@@ -1739,9 +1776,6 @@ export const ReportGeneratorTab: React.FC<ReportGeneratorTabProps> = ({
                               </td>
                               <td className="px-3 py-2 text-slate-900 border border-slate-300 max-w-[160px] break-words">
                                 {s.finishingUpdate}
-                              </td>
-                              <td className="px-3 py-2 font-mono tabular-nums font-bold text-slate-900 text-right border border-slate-300 whitespace-nowrap">
-                                {s.storeInHandKg > 0 ? `${fmtKg(s.storeInHandKg)} kg` : '-'}
                               </td>
                               <td className="px-3 py-2 border border-slate-300 text-center whitespace-nowrap">
                                 <span
