@@ -722,24 +722,30 @@ const fetchTextWithTimeout = async (url: string, timeoutMs = 9500): Promise<stri
 export const discoverSewingPlanningGid = async (
   spreadsheetId = SEWING_PLANNING_SPREADSHEET_ID
 ): Promise<{ gid: string; tabName: string }> => {
-  try {
-    const htmlUrl = `https://docs.google.com/spreadsheets/d/${spreadsheetId}/htmlview?_cb=${Date.now()}`;
-    const html = await fetchTextWithTimeout(htmlUrl, 7000);
-    const regex = /items\.push\(\{name:\s*"([^"]+)",\s*pageUrl:[^}]+gid:\s*"([^"]+)"/g;
-    const found: Array<{ name: string; gid: string }> = [];
-    let match: RegExpExecArray | null;
-    while ((match = regex.exec(html)) !== null) {
-      found.push({ name: match[1], gid: match[2] });
+  const cb = Date.now();
+  const urls = [
+    `/api/sheets/htmlview?spreadsheetId=${encodeURIComponent(spreadsheetId)}&_cb=${cb}`,
+    `https://docs.google.com/spreadsheets/d/${spreadsheetId}/htmlview?_cb=${cb}`,
+  ];
+  for (const htmlUrl of urls) {
+    try {
+      const html = await fetchTextWithTimeout(htmlUrl, 9000);
+      const regex = /items\.push\(\{name:\s*"([^"]+)",\s*pageUrl:[^}]+gid:\s*"([^"]+)"/g;
+      const found: Array<{ name: string; gid: string }> = [];
+      let match: RegExpExecArray | null;
+      while ((match = regex.exec(html)) !== null) {
+        found.push({ name: match[1], gid: match[2] });
+      }
+      const preferred =
+        found.find((t) => /sewing\s*planning/i.test(t.name)) ||
+        found.find((t) => /planning/i.test(t.name) && !/wait/i.test(t.name)) ||
+        found[0];
+      if (preferred?.gid) {
+        return { gid: preferred.gid, tabName: preferred.name };
+      }
+    } catch {
+      // try next URL
     }
-    const preferred =
-      found.find((t) => /sewing\s*planning/i.test(t.name)) ||
-      found.find((t) => /planning/i.test(t.name) && !/wait/i.test(t.name)) ||
-      found[0];
-    if (preferred?.gid) {
-      return { gid: preferred.gid, tabName: preferred.name };
-    }
-  } catch {
-    // Fallback to known GID when htmlview discovery is temporarily unavailable
   }
   return { gid: SEWING_PLANNING_DEFAULT_GID, tabName: 'Sewing Planning.' };
 };
@@ -750,11 +756,14 @@ export const fetchLiveSewingPlanFromGoogleSheet = async (
   const sheetBase = `https://docs.google.com/spreadsheets/d/${spreadsheetId}`;
   const { gid, tabName } = await discoverSewingPlanningGid(spreadsheetId);
   const cb = Date.now();
-  const primaryUrl = `${sheetBase}/export?format=csv&gid=${gid}&_cb=${cb}`;
-  const fallbackUrl = `${sheetBase}/gviz/tq?tqx=out:csv&gid=${gid}&_cb=${cb}`;
+  const candidates = [
+    `/api/sheets/csv?spreadsheetId=${encodeURIComponent(spreadsheetId)}&gid=${encodeURIComponent(gid)}&_cb=${cb}`,
+    `${sheetBase}/export?format=csv&gid=${gid}&_cb=${cb}`,
+    `${sheetBase}/gviz/tq?tqx=out:csv&gid=${gid}&_cb=${cb}`,
+  ];
 
   const fetchCsv = async (url: string): Promise<string> => {
-    const csvText = await fetchTextWithTimeout(url, 10000);
+    const csvText = await fetchTextWithTimeout(url, 20000);
     const trimmed = csvText.trim();
     if (trimmed.startsWith('<!DOCTYPE html') || trimmed.startsWith('<html')) {
       throw new Error('Google Sheet returned HTML instead of CSV');
@@ -762,11 +771,18 @@ export const fetchLiveSewingPlanFromGoogleSheet = async (
     return csvText;
   };
 
-  let csvText: string;
-  try {
-    csvText = await fetchCsv(primaryUrl);
-  } catch {
-    csvText = await fetchCsv(fallbackUrl);
+  let csvText = '';
+  let lastErr: unknown = null;
+  for (const url of candidates) {
+    try {
+      csvText = await fetchCsv(url);
+      break;
+    } catch (err) {
+      lastErr = err;
+    }
+  }
+  if (!csvText) {
+    throw lastErr instanceof Error ? lastErr : new Error('Failed to load Sewing Planning sheet');
   }
 
   const parsed = parsePlanningCsvText(csvText, `Live Sheet (${tabName})`);

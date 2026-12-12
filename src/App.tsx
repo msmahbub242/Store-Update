@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useCallback } from 'react';
+import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import Papa from 'papaparse';
 import { 
   Search, 
@@ -58,7 +58,7 @@ import {
   fetchLiveSewingPlanFromGoogleSheet,
 } from './utils/planningParser';
 
-const GOOGLE_SPREADSHEET_ID = '13JOa8EhpNDESBd7aEVpyu8PUjfh_-Fgk';
+const GOOGLE_SPREADSHEET_ID = '1YBKCbJ9b47w6Yl-6XoD6WUbyIl2dWf3g';
 const SHEET_BASE = `https://docs.google.com/spreadsheets/d/${GOOGLE_SPREADSHEET_ID}`;
 const DISCOVERY_URL = `${SHEET_BASE}/htmlview`;
 
@@ -75,13 +75,13 @@ interface TabItem {
 }
 
 const INITIAL_TABS: TabItem[] = [
-  { name: 'LC WAIKIKI(Tariq sir)', gid: '1010418228' },
-  { name: 'Madam', gid: '1241943445' },
-  { name: 'BR Fahim Sujoy', gid: '1104604649' },
+  { name: 'LC WAIKIKI(Tariq sir)', gid: '1354949313' },
+  { name: 'Madam', gid: '785924517' },
+  { name: 'BR Fahim Sujoy', gid: '669141387' },
   { name: 'BR FABRIC UPDATE', gid: BR_FABRIC_DEFAULT_GID, spreadsheetId: BR_FABRIC_SPREADSHEET_ID },
-  { name: 'Monoprix', gid: '1867240217' },
-  { name: 'TESCO', gid: '1231388255' },
-  { name: 'OVS', gid: '184665161' },
+  { name: 'Monoprix', gid: '2041876285' },
+  { name: 'TESCO', gid: '316710493' },
+  { name: 'OVS', gid: '358548101' },
 ];
 
 const isBrFabricUpdateTab = (name: string) =>
@@ -111,9 +111,9 @@ const ensureBrFabricUpdateTab = (tabList: TabItem[], discoveredBrTab?: TabItem |
 const TOTAL_SEWING_LINES = 15;
 const ALL_LINE_NAMES = Array.from({ length: TOTAL_SEWING_LINES }, (_, i) => `Line ${String(i + 1).padStart(2, '0')}`);
 const LINE_ALLOCATION_STORAGE_KEY = 'felix_sewing_line_allocations_v1';
-const TABS_DATA_CACHE_KEY = 'felix_tabs_data_cache_v8';
-const TABS_LIST_CACHE_KEY = 'felix_tabs_list_cache_v8';
-const LAST_SYNC_CACHE_KEY = 'felix_last_sync_time_v8';
+const TABS_DATA_CACHE_KEY = 'felix_tabs_data_cache_v11';
+const TABS_LIST_CACHE_KEY = 'felix_tabs_list_cache_v11';
+const LAST_SYNC_CACHE_KEY = 'felix_last_sync_time_v11';
 
 // Canonical column name normalizer to unify case differences across different buyer tabs
 const normalizeHeader = (rawKey: string): string | null => {
@@ -409,6 +409,32 @@ export default function App() {
     }
   }, [lastUpdated]);
 
+  const tabsRef = useRef<TabItem[]>(tabs);
+  const tabsDataRef = useRef<Record<string, any[]>>(tabsData);
+  const isSyncingRef = useRef<boolean>(false);
+  const activeSyncPromiseRef = useRef<Promise<void> | null>(null);
+
+  // Clean up legacy v8/v9/v10 cached sheet keys once on startup
+  useEffect(() => {
+    try {
+      ['v8', 'v9', 'v10'].forEach((ver) => {
+        localStorage.removeItem(`felix_tabs_data_cache_${ver}`);
+        localStorage.removeItem(`felix_tabs_list_cache_${ver}`);
+        localStorage.removeItem(`felix_last_sync_time_${ver}`);
+      });
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    tabsRef.current = tabs;
+  }, [tabs]);
+
+  useEffect(() => {
+    tabsDataRef.current = tabsData;
+  }, [tabsData]);
+
   // 1. Discover tabs and GIDs dynamically from htmlview (main buyer sheet + transferred BR FABRIC UPDATE sheet)
   const discoverTabs = useCallback(async (): Promise<TabItem[]> => {
     const parseTabsFromHtml = (html: string, spreadsheetId?: string): TabItem[] => {
@@ -432,27 +458,45 @@ export default function App() {
       return list;
     };
 
-    try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 7000);
+    const fetchHtmlWithFallback = async (spreadsheetId: string, directUrl: string): Promise<string> => {
       const cb = Date.now();
+      const candidates = [
+        `/api/sheets/htmlview?spreadsheetId=${encodeURIComponent(spreadsheetId)}&_cb=${cb}`,
+        `${directUrl}?_cb=${cb}`,
+      ];
+      let lastErr: unknown = null;
+      for (const url of candidates) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 11000);
+        try {
+          const res = await fetch(url, { signal: controller.signal, cache: 'no-store' });
+          clearTimeout(timeoutId);
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const html = await res.text();
+          if (html.includes('items.push(')) return html;
+          throw new Error('Sheet tab index unavailable');
+        } catch (err) {
+          clearTimeout(timeoutId);
+          lastErr = err;
+        }
+      }
+      throw lastErr instanceof Error ? lastErr : new Error('Failed to discover sheet tabs');
+    };
 
+    try {
       const [mainResult, brFabricResult] = await Promise.allSettled([
-        fetch(`${DISCOVERY_URL}?_cb=${cb}`, { signal: controller.signal, cache: 'no-store' }),
-        fetch(`${BR_FABRIC_DISCOVERY_URL}?_cb=${cb}`, { signal: controller.signal, cache: 'no-store' }),
+        fetchHtmlWithFallback(GOOGLE_SPREADSHEET_ID, DISCOVERY_URL),
+        fetchHtmlWithFallback(BR_FABRIC_SPREADSHEET_ID, BR_FABRIC_DISCOVERY_URL),
       ]);
-      clearTimeout(timeoutId);
 
       let discoveredMainTabs: TabItem[] = [];
-      if (mainResult.status === 'fulfilled' && mainResult.value.ok) {
-        const mainHtml = await mainResult.value.text();
-        discoveredMainTabs = parseTabsFromHtml(mainHtml);
+      if (mainResult.status === 'fulfilled') {
+        discoveredMainTabs = parseTabsFromHtml(mainResult.value);
       }
 
       let discoveredBrTab: TabItem | null = null;
-      if (brFabricResult.status === 'fulfilled' && brFabricResult.value.ok) {
-        const brHtml = await brFabricResult.value.text();
-        const brTabs = parseTabsFromHtml(brHtml, BR_FABRIC_SPREADSHEET_ID);
+      if (brFabricResult.status === 'fulfilled') {
+        const brTabs = parseTabsFromHtml(brFabricResult.value, BR_FABRIC_SPREADSHEET_ID);
         discoveredBrTab =
           brTabs.find((t) => isBrFabricUpdateTab(t.name)) ||
           brTabs[0] ||
@@ -462,16 +506,15 @@ export default function App() {
       const baseList =
         discoveredMainTabs.length > 0
           ? discoveredMainTabs
-          : tabs;
+          : tabsRef.current;
       const mergedTabs = ensureBrFabricUpdateTab(baseList, discoveredBrTab);
       setTabs(mergedTabs);
       return mergedTabs;
     } catch (err) {
       console.warn('Could not refresh tabs dynamically from htmlview:', err);
     }
-    const normalizedFallback = ensureBrFabricUpdateTab(tabs);
-    return normalizedFallback;
-  }, [tabs]);
+    return ensureBrFabricUpdateTab(tabsRef.current);
+  }, []);
 
   // Multi-block parser tailored for "BR FABRIC UPDATE" (FILE NO / PO / STYLE blocks + COLOR/SIZE rows + unit columns)
   const parseBrFabricUpdateRows = (rawRows: string[][], tabName: string): BrFabricUpdateRow[] => {
@@ -626,7 +669,7 @@ export default function App() {
     return parsedRows;
   };
 
-  // Helper to fetch and parse a single tab's CSV with cache-busting & fast timeout protection
+  // Helper to fetch and parse a single tab's CSV with no-cache server proxy -> direct export?format=csv -> gviz fallback
   const parseSingleTab = async (tabItem: TabItem): Promise<any[]> => {
     const isFabricUpdateSheet =
       tabItem.gid === BR_FABRIC_DEFAULT_GID ||
@@ -637,17 +680,19 @@ export default function App() {
       tabItem.spreadsheetId ||
       (isFabricUpdateSheet ? BR_FABRIC_SPREADSHEET_ID : GOOGLE_SPREADSHEET_ID);
     const targetSheetBase = `https://docs.google.com/spreadsheets/d/${targetSpreadsheetId}`;
+    const cb = Date.now();
 
-    // For BR FABRIC UPDATE, export?format=csv preserves all text headers/labels (gviz strips text headers in numeric columns).
-    // Standard buyer PO tabs continue using direct gviz CSV endpoint.
-    const primaryUrl = isFabricUpdateSheet
-      ? `${targetSheetBase}/export?format=csv&gid=${tabItem.gid}&_cb=${Date.now()}`
-      : `${targetSheetBase}/gviz/tq?tqx=out:csv&gid=${tabItem.gid}&_cb=${Date.now()}`;
-    const fallbackUrl = `${targetSheetBase}/gviz/tq?tqx=out:csv&gid=${tabItem.gid}&_cb=${Date.now()}`;
+    // Always prefer full CSV export (via server proxy first, then direct export?format=csv)
+    // because gviz/tq skips hidden/filtered rows and drops mismatched text/header cells!
+    const candidates = [
+      `/api/sheets/csv?spreadsheetId=${encodeURIComponent(targetSpreadsheetId)}&gid=${encodeURIComponent(tabItem.gid)}&_cb=${cb}`,
+      `${targetSheetBase}/export?format=csv&gid=${tabItem.gid}&_cb=${cb}`,
+      `${targetSheetBase}/gviz/tq?tqx=out:csv&gid=${tabItem.gid}&_cb=${cb}`,
+    ];
 
     const fetchCsvText = async (url: string): Promise<string> => {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 8500);
+      const timeoutId = setTimeout(() => controller.abort(), 20000);
       try {
         const response = await fetch(url, {
           signal: controller.signal,
@@ -658,9 +703,9 @@ export default function App() {
           throw new Error(`HTTP ${response.status} on tab ${tabItem.name}`);
         }
         const csvText = await response.text();
-        const trimmed = csvText.trim();
-        if (trimmed.startsWith('<!DOCTYPE html') || trimmed.startsWith('<html')) {
-          throw new Error(`Google Sheet returned temporary HTML for ${tabItem.name}`);
+        const trimmed = csvText.trimStart().toLowerCase();
+        if (!trimmed || trimmed.startsWith('<!doctype html') || trimmed.startsWith('<html')) {
+          throw new Error(`Google Sheet returned HTML instead of CSV for ${tabItem.name}`);
         }
         return csvText;
       } catch (err) {
@@ -669,15 +714,18 @@ export default function App() {
       }
     };
 
-    let csvText: string;
-    try {
-      csvText = await fetchCsvText(primaryUrl);
-    } catch (primaryErr) {
-      if (isFabricUpdateSheet) {
-        csvText = await fetchCsvText(fallbackUrl);
-      } else {
-        throw primaryErr;
+    let csvText = '';
+    let lastError: unknown = null;
+    for (const url of candidates) {
+      try {
+        csvText = await fetchCsvText(url);
+        break;
+      } catch (err) {
+        lastError = err;
       }
+    }
+    if (!csvText) {
+      throw lastError instanceof Error ? lastError : new Error(`Failed to load ${tabItem.name}`);
     }
 
     return new Promise((resolve) => {
@@ -698,13 +746,26 @@ export default function App() {
             return;
           }
 
-          const headerRow = rawRows[0] || [];
+          // Detect the actual header row within the top 5 rows (guards against leading blank/title rows)
+          let headerRowIdx = 0;
+          for (let r = 0; r < Math.min(5, rawRows.length); r++) {
+            const cells = rawRows[r] || [];
+            const joined = cells.map((c) => String(c ?? '').trim().toLowerCase());
+            const hasPo = joined.some((c) => c === 'po' || c.startsWith('po '));
+            const hasStyle = joined.some((c) => c === 'style' || c.includes('style'));
+            if (hasPo && hasStyle) {
+              headerRowIdx = r;
+              break;
+            }
+          }
+
+          const headerRow = rawRows[headerRowIdx] || [];
           const colNormKeys = headerRow.map((rawHeader) =>
             normalizeHeader(String(rawHeader ?? ''))
           );
 
           const cleaned = rawRows
-            .slice(1)
+            .slice(headerRowIdx + 1)
             .map((cells, idx) => {
               if (!Array.isArray(cells)) return null;
               const newRow: any = { _tabSource: tabItem.name };
@@ -752,14 +813,12 @@ export default function App() {
     });
   };
 
-  // Fetch all tabs in parallel with Stale-While-Revalidate and automatic self-healing:
-  // If Google changes worksheet GIDs, automatically re-discovers and re-fetches!
+  // Fetch all tabs in parallel with automatic self-healing if GIDs changed
   const fetchAllTabs = useCallback(async (tabList: TabItem[], isSilent = false) => {
     if (!tabList || tabList.length === 0) return;
 
-    // Only display full loading screen if we literally have zero cached rows
-    setIsLoading(prevLoading => {
-      const hasAnyRows = Object.keys(tabsData).length > 0;
+    setIsLoading(() => {
+      const hasAnyRows = Object.keys(tabsDataRef.current).length > 0;
       if (!hasAnyRows && !isSilent) return true;
       return false;
     });
@@ -775,20 +834,22 @@ export default function App() {
         })
       );
 
-      // Self-healing: If all or most tabs failed (e.g. user re-uploaded sheet with new GIDs), discover fresh GIDs
-      const failedCount = results.filter(r => r.status === 'rejected' || (r.status === 'fulfilled' && (!r.value.rows || r.value.rows.length === 0))).length;
+      // Self-healing: if any tab failed or returned 0 rows, re-discover GIDs and retry failed tabs
+      const failedCount = results.filter(
+        (r) => r.status === 'rejected' || (r.status === 'fulfilled' && (!r.value.rows || r.value.rows.length === 0))
+      ).length;
+
       if (failedCount > 0) {
-        console.warn(`Detected ${failedCount} failing tabs, checking pubhtml for updated GIDs...`);
         const freshTabs = await discoverTabs();
-        const hasGidChanges = freshTabs.some(ft => {
-          const old = activeTabList.find(t => t.name === ft.name);
+        const hasGidChanges = freshTabs.some((ft) => {
+          const old = activeTabList.find((t) => t.name === ft.name);
           return !old || old.gid !== ft.gid;
         });
 
         if (hasGidChanges) {
           activeTabList = freshTabs;
           results = await Promise.allSettled(
-            activeTabList.map(async tab => {
+            activeTabList.map(async (tab) => {
               const rows = await parseSingleTab(tab);
               return { name: tab.name, rows };
             })
@@ -797,17 +858,45 @@ export default function App() {
       }
 
       const successfulMap: Record<string, any[]> = {};
-      results.forEach(res => {
-        if (res.status === 'fulfilled' && res.value.rows && res.value.rows.length > 0) {
+      const failedTabNames: string[] = [];
+
+      results.forEach((res, idx) => {
+        const tabName = activeTabList[idx]?.name || 'Tab';
+        if (res.status === 'fulfilled') {
           successfulMap[res.value.name] = res.value.rows;
+        } else {
+          failedTabNames.push(tabName);
         }
       });
 
-      // Update tabsData with fresh data
+      const activeTabSet = new Set(activeTabList.map((t) => t.name));
+
       if (Object.keys(successfulMap).length > 0) {
-        setTabsData(prev => ({ ...prev, ...successfulMap }));
+        setTabsData((prev) => {
+          const next: Record<string, any[]> = {};
+          // Keep active tabs in sheet order, preserving previous data only for tabs that temporarily errored
+          activeTabList.forEach((t) => {
+            if (successfulMap[t.name] !== undefined) {
+              next[t.name] = successfulMap[t.name];
+            } else if (prev[t.name]) {
+              next[t.name] = prev[t.name];
+            }
+          });
+          // Keep any non-obsolete tabs if needed
+          Object.keys(prev).forEach((k) => {
+            if (activeTabSet.has(k) && next[k] === undefined) {
+              next[k] = prev[k];
+            }
+          });
+          return next;
+        });
+      }
+
+      if (failedTabNames.length === 0 && Object.keys(successfulMap).length > 0) {
         setLastUpdated(new Date());
         setSyncNotice(null);
+      } else if (failedTabNames.length > 0) {
+        setSyncNotice(`Partial sync: could not refresh ${failedTabNames.join(', ')}`);
       }
     } catch (err: any) {
       console.warn('Sync notice:', err.message);
@@ -816,7 +905,7 @@ export default function App() {
       setIsLoading(false);
       setIsRefreshing(false);
     }
-  }, [tabsData, discoverTabs]);
+  }, [discoverTabs]);
 
   const syncSewingPlanLive = useCallback(async () => {
     try {
@@ -832,43 +921,80 @@ export default function App() {
     }
   }, []);
 
-  // Unified sync function that always queries live pubhtml, buyer tabs, and Sewing Planning sheet
-  const syncAllData = useCallback(async (isSilent = true) => {
-    setIsRefreshing(true);
-    try {
-      const [liveTabs] = await Promise.all([
-        discoverTabs(),
-        syncSewingPlanLive(),
-      ]);
-      const listToFetch = liveTabs && liveTabs.length > 0 ? liveTabs : tabs;
-      await fetchAllTabs(listToFetch, isSilent);
-    } catch (err: any) {
-      console.warn('Sync error:', err);
-    } finally {
-      setIsRefreshing(false);
+  // Unified sync function that always queries live htmlview, buyer tabs, and Sewing Planning sheet
+  const syncAllData = useCallback(async (isSilent = true): Promise<void> => {
+    if (isSyncingRef.current && activeSyncPromiseRef.current) {
+      if (isSilent) return activeSyncPromiseRef.current;
+      await activeSyncPromiseRef.current.catch(() => {});
     }
-  }, [discoverTabs, fetchAllTabs, syncSewingPlanLive, tabs]);
+
+    const runSync = async () => {
+      isSyncingRef.current = true;
+      setIsRefreshing(true);
+      try {
+        const [liveTabs] = await Promise.all([
+          discoverTabs(),
+          syncSewingPlanLive(),
+        ]);
+        const listToFetch = liveTabs && liveTabs.length > 0 ? liveTabs : tabsRef.current;
+        await fetchAllTabs(listToFetch, isSilent);
+      } catch (err: any) {
+        console.warn('Sync error:', err);
+      } finally {
+        isSyncingRef.current = false;
+        activeSyncPromiseRef.current = null;
+        setIsRefreshing(false);
+      }
+    };
+
+    const p = runSync();
+    activeSyncPromiseRef.current = p;
+    return p;
+  }, [discoverTabs, fetchAllTabs, syncSewingPlanLive]);
 
   // Initial load: Instant cached view + immediate parallel background revalidation
   useEffect(() => {
     syncAllData(true);
-  }, []);
+  }, [syncAllData]);
 
-  // Background Auto-Sync every 25 seconds (always runs unified sync)
+  // Background Auto-Sync every 25 seconds + immediate sync on tab focus / network reconnect
   useEffect(() => {
     if (!isAutoRefreshEnabled) return;
     const intervalId = setInterval(() => {
-      syncAllData(true);
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        syncAllData(true);
+      }
     }, 25000);
-    return () => clearInterval(intervalId);
+
+    const handleVisibilityOrOnline = () => {
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        syncAllData(true);
+      }
+    };
+    window.addEventListener('visibilitychange', handleVisibilityOrOnline);
+    window.addEventListener('focus', handleVisibilityOrOnline);
+    window.addEventListener('online', handleVisibilityOrOnline);
+
+    return () => {
+      clearInterval(intervalId);
+      window.removeEventListener('visibilitychange', handleVisibilityOrOnline);
+      window.removeEventListener('focus', handleVisibilityOrOnline);
+      window.removeEventListener('online', handleVisibilityOrOnline);
+    };
   }, [isAutoRefreshEnabled, syncAllData]);
 
-  // Master list of all buyer PO orders across buyer tabs (excludes fabric-tracking sub-sheet BR FABRIC UPDATE)
+  // Master list of all buyer PO orders across buyer tabs in sheet tab order (excludes BR FABRIC UPDATE)
   const allMasterOrders = useMemo(() => {
     const list: any[] = [];
     const seenKeys = new Set<string>();
-    Object.entries(tabsData).forEach(([tabName, rows]) => {
+    const orderedTabNames = [
+      ...tabs.map((t) => t.name),
+      ...Object.keys(tabsData).filter((k) => !tabs.some((t) => t.name === k)),
+    ];
+    orderedTabNames.forEach((tabName) => {
       if (isBrFabricUpdateTab(tabName)) return;
+      const rows = tabsData[tabName];
+      if (!Array.isArray(rows)) return;
       rows.forEach((r, idx) => {
         let key = getOrderRowKey({ ...r, _tabSource: tabName }, idx);
         if (seenKeys.has(key)) {
@@ -885,7 +1011,7 @@ export default function App() {
       });
     });
     return list;
-  }, [tabsData]);
+  }, [tabs, tabsData]);
 
   // Map of uniqueKey -> Order Object for fast line lookups with resilient PO and Tab fallback
   const ordersByKey = useMemo(() => {
@@ -2875,7 +3001,7 @@ export default function App() {
 
                         return (
                           <div
-                            key={i}
+                            key={row._uniqueKey || i}
                             className="bg-white rounded-xl border border-slate-300 overflow-hidden shadow-2xs"
                           >
                             <div className="px-3 py-2 bg-slate-900 text-white flex items-center justify-between gap-2">
@@ -3014,7 +3140,7 @@ export default function App() {
                         </tr>
                       ) : (
                         currentRows.map((row, i) => (
-                          <tr key={i} className={`${i % 2 === 0 ? 'bg-white' : 'bg-slate-50/70'} hover:bg-blue-50/50 transition-colors`}>
+                          <tr key={row._uniqueKey || i} className={`${i % 2 === 0 ? 'bg-white' : 'bg-slate-50/70'} hover:bg-blue-50/50 transition-colors`}>
                             {visibleColumns.map((col) => {
                               if (col === 'Buyer Tab') {
                                 return (

@@ -218,7 +218,9 @@ async function createAppServer() {
   const app = express();
   app.use(express.json({ limit: '256kb' }));
   app.use('/api', (_req: Request, res: Response, next: NextFunction) => {
-    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+    res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, proxy-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('Expires', '0');
     next();
   });
 
@@ -443,6 +445,98 @@ async function createAppServer() {
       failedCount,
       expiredRemoved,
     });
+  });
+
+  // Live no-cache Google Sheets proxy endpoints (avoids browser 307 CORS & SW cache)
+  const SHEET_ID_RE = /^[a-zA-Z0-9_-]{10,120}$/;
+  const SHEET_GID_RE = /^[0-9]{1,25}$/;
+
+  const fetchUpstreamText = async (url: string, timeoutMs = 16000): Promise<string> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const upstream = await fetch(url, {
+        signal: controller.signal,
+        cache: 'no-store',
+        redirect: 'follow',
+        headers: {
+          'Cache-Control': 'no-cache, no-store, must-revalidate',
+          Pragma: 'no-cache',
+        },
+      });
+      if (!upstream.ok) {
+        throw new Error(`Upstream HTTP ${upstream.status}`);
+      }
+      return await upstream.text();
+    } finally {
+      clearTimeout(timer);
+    }
+  };
+
+  app.get('/api/sheets/htmlview', async (req: Request, res: Response) => {
+    const spreadsheetId = String(req.query?.spreadsheetId ?? '').trim();
+    if (!SHEET_ID_RE.test(spreadsheetId)) {
+      res.status(400).json({ error: 'Invalid spreadsheetId' });
+      return;
+    }
+    try {
+      const html = await fetchUpstreamText(
+        `https://docs.google.com/spreadsheets/d/${encodeURIComponent(spreadsheetId)}/htmlview?_cb=${Date.now()}`,
+        12000
+      );
+      res.setHeader('Content-Type', 'text/html; charset=utf-8');
+      res.send(html);
+    } catch (err) {
+      res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to fetch sheet index' });
+    }
+  });
+
+  app.get('/api/sheets/csv', async (req: Request, res: Response) => {
+    const spreadsheetId = String(req.query?.spreadsheetId ?? '').trim();
+    const gid = String(req.query?.gid ?? '0').trim();
+    if (!SHEET_ID_RE.test(spreadsheetId) || !SHEET_GID_RE.test(gid)) {
+      res.status(400).json({ error: 'Invalid spreadsheetId or gid' });
+      return;
+    }
+
+    const base = `https://docs.google.com/spreadsheets/d/${encodeURIComponent(spreadsheetId)}`;
+    const cb = Date.now();
+    const exportUrl = `${base}/export?format=csv&gid=${encodeURIComponent(gid)}&_cb=${cb}`;
+    const gvizUrl = `${base}/gviz/tq?tqx=out:csv&gid=${encodeURIComponent(gid)}&_cb=${cb}`;
+
+    const isHtmlError = (txt: string) => {
+      const trimmed = txt.trimStart().toLowerCase();
+      return trimmed.startsWith('<!doctype html') || trimmed.startsWith('<html');
+    };
+
+    try {
+      let source = 'export';
+      let csvText = await fetchUpstreamText(exportUrl, 16000);
+      if (!csvText.trim() || isHtmlError(csvText)) {
+        source = 'gviz';
+        csvText = await fetchUpstreamText(gvizUrl, 12000);
+      }
+      if (!csvText.trim() || isHtmlError(csvText)) {
+        res.status(502).json({ error: 'Google Sheet returned HTML instead of CSV' });
+        return;
+      }
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader('X-Sheet-Source', source);
+      res.send(csvText);
+    } catch {
+      try {
+        const fallbackCsv = await fetchUpstreamText(gvizUrl, 12000);
+        if (!fallbackCsv.trim() || isHtmlError(fallbackCsv)) {
+          res.status(502).json({ error: 'Google Sheet returned HTML instead of CSV' });
+          return;
+        }
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('X-Sheet-Source', 'gviz');
+        res.send(fallbackCsv);
+      } catch (fallbackErr) {
+        res.status(502).json({ error: fallbackErr instanceof Error ? fallbackErr.message : 'Failed to fetch CSV' });
+      }
+    }
   });
 
   app.use('/api', (_req: Request, res: Response) => {
